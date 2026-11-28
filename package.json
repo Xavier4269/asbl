@@ -1,0 +1,33 @@
+{
+  "name": "socius",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Socius — gestion d'association (ASBL) : adhérents, cotisations, dons, événements, facturation, trésorerie",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "seed": "node src/db/seed.ts",
+    "create-admin": "node src/db/create-admin.ts",
+    "backup": "node src/db/backup.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "nodemailer": "^7.0.13",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.11",
+    "@types/nodemailer": "^8.0.2",
+    "@types/qrcode": "^1.5.6",
+    "typescript": "^7.0.2"
+  }
+}
