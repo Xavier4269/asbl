@@ -21,19 +21,19 @@ const r = Router();
 const HONEYPOT = html`<div class="hp" aria-hidden="true"><label>Ne pas remplir<input name="website" tabindex="-1" autocomplete="off"></label></div>`;
 const isBot = (req: Request) => typeof req.body?.website === 'string' && req.body.website !== '';
 
-function notifyOrg(subject: string, text: string): void {
+async function notifyOrg(subject: string, text: string): Promise<void> {
   const to = setting('org_email');
-  if (to) queueEmail({ to, subject, text, kind: 'notification' });
+  if (to) await queueEmail({ to, subject, text, kind: 'notification' });
 }
 
 // ---------------------------------------------------------------------------
 // Adhésion en ligne
 // ---------------------------------------------------------------------------
-const publicTypes = (): MemberType[] => activeTypes().filter((t) => t.public_signup);
+const publicTypes = async (): Promise<MemberType[]> => (await activeTypes()).filter((t) => t.public_signup);
 
-function signupPage(req: Request, res: Response, m: Partial<Member> = {}, errors: Record<string, string> = {}, extra: { amount?: string; consent?: boolean } = {}): string {
+async function signupPage(req: Request, res: Response, m: Partial<Member> = {}, errors: Record<string, string> = {}, extra: { amount?: string; consent?: boolean } = {}): Promise<string> {
   const s = settings();
-  const types = publicTypes();
+  const types = await publicTypes();
   if (s.public_signup_enabled !== '1' || !types.length) {
     return publicPage(req, res, 'Adhésion', empty('Adhésions fermées', "Les adhésions en ligne ne sont pas ouvertes pour le moment. Contactez l'association.", s.org_email ? html`<a class="btn btn-secondary" href="mailto:${s.org_email}">${s.org_email}</a>` : ''));
   }
@@ -53,7 +53,7 @@ function signupPage(req: Request, res: Response, m: Partial<Member> = {}, errors
     ${Object.keys(errors).length ? html`<div class="flash flash-error"><span>Veuillez corriger les champs signalés.</span></div>` : ''}
     <form method="post" action="/adhesion" class="card card-body stack form-public" novalidate>
       ${csrf(req)}${HONEYPOT}
-      ${memberFields({ mode: 'public', m, types, errors, fields: customFields(true) })}
+      ${await memberFields({ mode: 'public', m, types, errors, fields: await customFields(true) })}
       ${hasFree ? field('Montant de cotisation (si montant libre)', moneyInputField('amount', extra.amount ?? ''), { error: errors.amount, hint: 'Laissez vide pour le montant standard.' }) : ''}
       <fieldset class="form-section"><legend>Consentement</legend>
         ${checkbox('consent', extra.consent, html`J'accepte que mes données soient traitées par ${s.org_name} pour la gestion de mon adhésion, conformément à la <a href="/confidentialite" target="_blank">politique de protection des données</a>.`)}
@@ -64,19 +64,19 @@ function signupPage(req: Request, res: Response, m: Partial<Member> = {}, errors
   return publicPage(req, res, 'Adhésion', body);
 }
 
-r.get('/adhesion', (req, res) => {
+r.get('/adhesion', async (req, res) => {
   const typeId = Number(req.query.type) || undefined;
-  res.send(signupPage(req, res, { type_id: typeId, country: 'BE' }));
+  res.send(await signupPage(req, res, { type_id: typeId, country: 'BE' }));
 });
 
-r.post('/adhesion', (req, res) => {
+r.post('/adhesion', async (req, res) => {
   if (setting('public_signup_enabled') !== '1') return void res.redirect('/adhesion');
   if (isBot(req)) return void res.redirect('/adhesion/merci');
-  if (rateLimited(`signup:${req.clientIp}`, 10, 3600_000)) return void res.status(429).send(publicPage(req, res, 'Adhésion', empty('Trop de demandes', 'Merci de réessayer plus tard.')));
+  if (await rateLimited(`signup:${req.clientIp}`, 10, 3600_000)) return void res.status(429).send(publicPage(req, res, 'Adhésion', empty('Trop de demandes', 'Merci de réessayer plus tard.')));
 
   const f = new Form(req.body);
-  const types = publicTypes();
-  const data = parseMember(f, 'public', types, customFields(true));
+  const types = await publicTypes();
+  const data = await parseMember(f, 'public', types, await customFields(true));
   const consent = f.bool('consent');
   if (!consent) f.error('consent', 'Votre consentement est nécessaire pour traiter votre adhésion.');
   const type = types.find((t) => t.id === data.type_id);
@@ -85,14 +85,14 @@ r.post('/adhesion', (req, res) => {
     const a = f.money('amount', { min: type.amount_cents });
     if (a !== null) amount = a;
   }
-  if (!f.ok || !type) return void res.status(400).send(signupPage(req, res, data, f.errors, { amount: f.raw('amount'), consent }));
+  if (!f.ok || !type) return void res.status(400).send(await signupPage(req, res, data, f.errors, { amount: f.raw('amount'), consent }));
 
   const s = settings();
   // Adresse déjà connue : pas de doublon, on renvoie un lien de renouvellement (sans révéler l'existence du compte à l'écran)
-  const existing = get<Member>("SELECT * FROM members WHERE email = ? AND anonymized_at IS NULL AND status IN ('draft','active') ORDER BY id LIMIT 1", data.email);
+  const existing = await get<Member>("SELECT * FROM members WHERE email = ? AND anonymized_at IS NULL AND status IN ('draft','active') ORDER BY id LIMIT 1", data.email);
   if (existing) {
-    const pr = renewalRequest(existing.id);
-    queueEmail({
+    const pr = await renewalRequest(existing.id);
+    await queueEmail({
       to: existing.email!,
       subject: `Votre adhésion à ${s.org_name}`,
       text: `Bonjour ${existing.first_name || ''},\n\nUne demande d'adhésion a été faite avec votre adresse, mais vous êtes déjà enregistré(e) (référence ${existing.ref}).` +
@@ -104,21 +104,21 @@ r.post('/adhesion', (req, res) => {
     return void res.redirect('/adhesion/merci');
   }
 
-  const id = createMember({ ...data, type_id: type.id, status: 'draft', gdpr_consent_at: sqlNow() } as Member, 'public');
-  const m = get<Member>('SELECT * FROM members WHERE id = ?', id)!;
-  audit(req, 'member.public_signup', 'member', id);
+  const id = await createMember({ ...data, type_id: type.id, status: 'draft', gdpr_consent_at: sqlNow() } as Member, 'public');
+  const m = (await get<Member>('SELECT * FROM members WHERE id = ?', id))!;
+  await audit(req, 'member.public_signup', 'member', id);
 
-  if (type.auto_validate && (!type.subscription_required || amount === 0)) setMemberStatus(id, 'active');
+  if (type.auto_validate && (!type.subscription_required || amount === 0)) await setMemberStatus(id, 'active');
 
-  notifyOrg(`Nouvelle demande d'adhésion : ${memberName(m)}`, `Une nouvelle demande d'adhésion a été reçue.\n\n${memberName(m)} — ${m.email}\nType : ${type.label}\n\nFiche : ${config.baseUrl}/adherents/${id}`);
+  await notifyOrg(`Nouvelle demande d'adhésion : ${memberName(m)}`, `Une nouvelle demande d'adhésion a été reçue.\n\n${memberName(m)} — ${m.email}\nType : ${type.label}\n\nFiche : ${config.baseUrl}/adherents/${id}`);
 
   if (type.subscription_required && amount > 0) {
     const period = nextPeriod(m, type);
-    const pr = createPaymentRequest({
+    const pr = await createPaymentRequest({
       purpose: 'subscription', refId: type.id, memberId: id, email: m.email, amountCents: amount,
       description: `Cotisation ${type.label} — ${memberName(m)} (${fmtDate(period.start)} → ${fmtDate(period.end)})`,
     });
-    queueEmail({
+    await queueEmail({
       to: m.email!,
       subject: `Votre demande d'adhésion à ${s.org_name}`,
       text: `Bonjour ${m.first_name},\n\nMerci pour votre demande d'adhésion (référence ${m.ref}).\n\nPour la finaliser, réglez votre cotisation de ${eur(amount)} :\n${config.baseUrl}/payer/${pr.token}\n\nOu par virement sur ${s.org_iban ? formatIban(s.org_iban) : 'le compte de l’association'} avec la communication structurée ${pr.structured_ref}.`,
@@ -129,7 +129,7 @@ r.post('/adhesion', (req, res) => {
     return void res.redirect(`/payer/${pr.token}`);
   }
 
-  queueEmail({
+  await queueEmail({
     to: m.email!,
     subject: `Votre demande d'adhésion à ${s.org_name}`,
     text: `Bonjour ${m.first_name},\n\nMerci pour votre demande d'adhésion (référence ${m.ref}). Nous reviendrons vers vous rapidement.`,
@@ -151,14 +151,14 @@ r.get('/adhesion/merci', (req, res) => {
 // ---------------------------------------------------------------------------
 // Annuaire public des membres
 // ---------------------------------------------------------------------------
-r.get('/annuaire', (req, res) => {
+r.get('/annuaire', async (req, res) => {
   if (setting('public_directory_enabled') !== '1') return void res.status(404).send(publicPage(req, res, 'Annuaire', empty('Annuaire indisponible', "L'annuaire public n'est pas activé.")));
   const q = qs(req.query.q);
   const like = `%${q}%`;
-  const rows = all<Member & { type_label: string; type_color: string }>(
+  const rows = await all<Member & { type_label: string; type_color: string }>(
     `SELECT m.*, t.label AS type_label, t.color AS type_color FROM members m JOIN member_types t ON t.id = m.type_id
      WHERE m.status = 'active' AND m.public_profile = 1 AND m.anonymized_at IS NULL
-       AND (? = '' OR m.first_name LIKE ? OR m.last_name LIKE ? OR m.company LIKE ? OR m.city LIKE ?)
+       AND (? = '' OR m.first_name ILIKE ? OR m.last_name ILIKE ? OR m.company ILIKE ? OR m.city ILIKE ?)
      ORDER BY COALESCE(m.company, m.last_name), m.first_name LIMIT 500`,
     q, like, like, like, like,
   );
@@ -177,10 +177,10 @@ r.get('/annuaire', (req, res) => {
 // ---------------------------------------------------------------------------
 // Vérification de carte de membre (QR code)
 // ---------------------------------------------------------------------------
-r.get('/verifier/:token', (req, res) => {
+r.get('/verifier/:token', async (req, res) => {
   const t = req.params.token;
   const m = /^[A-Za-z0-9_-]{20,40}$/.test(t)
-    ? get<Member & { subscription_required: number; type_label: string }>(
+    ? await get<Member & { subscription_required: number; type_label: string }>(
         'SELECT m.*, mt.subscription_required, mt.label AS type_label FROM members m JOIN member_types mt ON mt.id = m.type_id WHERE m.card_token = ? AND m.anonymized_at IS NULL', t)
     : undefined;
   if (!m) return void res.status(404).send(publicPage(req, res, 'Vérification', empty('Carte inconnue', "Cette carte de membre n'est pas reconnue.")));
@@ -200,11 +200,11 @@ r.get('/verifier/:token', (req, res) => {
 // ---------------------------------------------------------------------------
 interface EventRow { id: number; title: string; slug: string; description: string | null; location: string | null; starts_at: string; ends_at: string | null; capacity: number | null; price_cents: number; member_price_cents: number | null; status: string }
 
-const seatsTaken = (eventId: number): number =>
-  scalar("SELECT COALESCE(SUM(seats), 0) FROM event_registrations WHERE event_id = ? AND status <> 'cancelled'", eventId);
+const seatsTaken = async (eventId: number): Promise<number> =>
+  await scalar("SELECT COALESCE(SUM(seats), 0) FROM event_registrations WHERE event_id = ? AND status <> 'cancelled'", eventId);
 
-r.get('/agenda', (req, res) => {
-  const events = all<EventRow>("SELECT * FROM events WHERE status = 'published' AND substr(starts_at, 1, 10) >= ? ORDER BY starts_at", today());
+r.get('/agenda', async (req, res) => {
+  const events = await all<EventRow>("SELECT * FROM events WHERE status = 'published' AND substr(starts_at, 1, 10) >= ? ORDER BY starts_at", today());
   res.send(publicPage(req, res, 'Agenda', html`
     <div class="hero"><h1>Agenda</h1><p>Nos prochains événements et activités.</p></div>
     ${events.length ? html`<div class="event-list">${events.map((e) => {
@@ -218,8 +218,8 @@ r.get('/agenda', (req, res) => {
   `));
 });
 
-function eventPage(req: Request, res: Response, e: EventRow, errors: Record<string, string> = {}, v: Record<string, string> = {}): string {
-  const taken = seatsTaken(e.id);
+async function eventPage(req: Request, res: Response, e: EventRow, errors: Record<string, string> = {}, v: Record<string, string> = {}): Promise<string> {
+  const taken = await seatsTaken(e.id);
   const left = e.capacity ? Math.max(0, e.capacity - taken) : null;
   const open = e.status === 'published' && (left === null || left > 0) && e.starts_at.slice(0, 10) >= today();
   return publicPage(req, res, e.title, html`
@@ -242,46 +242,46 @@ function eventPage(req: Request, res: Response, e: EventRow, errors: Record<stri
     </div>`);
 }
 
-const publishedEvent = (slug: string) => get<EventRow>("SELECT * FROM events WHERE slug = ? AND status IN ('published','closed','cancelled')", slug);
+const publishedEvent = async (slug: string) => await get<EventRow>("SELECT * FROM events WHERE slug = ? AND status IN ('published','closed','cancelled')", slug);
 
-r.get('/agenda/:slug', (req, res) => {
-  const e = publishedEvent(req.params.slug);
+r.get('/agenda/:slug', async (req, res) => {
+  const e = await publishedEvent(req.params.slug);
   if (!e) return void res.status(404).send(publicPage(req, res, 'Événement', empty('Événement introuvable', "Cet événement n'existe pas ou n'est plus disponible.")));
-  res.send(eventPage(req, res, e));
+  res.send(await eventPage(req, res, e));
 });
 
-r.post('/agenda/:slug', (req, res) => {
-  const e = publishedEvent(req.params.slug);
+r.post('/agenda/:slug', async (req, res) => {
+  const e = await publishedEvent(req.params.slug);
   if (!e || e.status !== 'published') return void res.redirect('/agenda');
   if (isBot(req)) return void res.redirect(`/agenda/${e.slug}`);
-  if (rateLimited(`event:${req.clientIp}`, 20, 3600_000)) return void res.status(429).send(publicPage(req, res, 'Inscription', empty('Trop de demandes', 'Merci de réessayer plus tard.')));
+  if (await rateLimited(`event:${req.clientIp}`, 20, 3600_000)) return void res.status(429).send(publicPage(req, res, 'Inscription', empty('Trop de demandes', 'Merci de réessayer plus tard.')));
   const f = new Form(req.body);
   const name = f.text('name', { required: true, max: 120 });
   const email = f.email('email', { required: true });
   const phone = f.text('phone', { max: 30 });
   const seats = f.int('seats', { required: true, min: 1, max: 10 }) ?? 1;
   if (!f.bool('consent')) f.error('consent', 'Votre consentement est nécessaire.');
-  const left = e.capacity ? e.capacity - seatsTaken(e.id) : null;
+  const left = e.capacity ? e.capacity - await seatsTaken(e.id) : null;
   if (left !== null && seats > left) f.error('seats', `Il ne reste que ${Math.max(0, left)} place(s).`);
-  if (!f.ok) return void res.status(400).send(eventPage(req, res, e, f.errors, { name: f.raw('name'), email: f.raw('email'), phone: f.raw('phone'), seats: f.raw('seats'), consent: f.raw('consent') }));
+  if (!f.ok) return void res.status(400).send(await eventPage(req, res, e, f.errors, { name: f.raw('name'), email: f.raw('email'), phone: f.raw('phone'), seats: f.raw('seats'), consent: f.raw('consent') }));
 
-  const member = get<Member & { subscription_required: number }>(
+  const member = await get<Member & { subscription_required: number }>(
     "SELECT m.*, mt.subscription_required FROM members m JOIN member_types mt ON mt.id = m.type_id WHERE m.email = ? AND m.status = 'active' LIMIT 1", email);
   const isMember = !!member && ['ok', 'expiring', 'exempt'].includes(subscriptionState(member, member.subscription_required).key);
   const unit = isMember && e.member_price_cents !== null ? e.member_price_cents : e.price_cents;
   const amount = unit * seats;
-  const regId = run(
+  const regId = (await run(
     'INSERT INTO event_registrations (event_id, member_id, name, email, phone, seats, amount_cents, status, paid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     e.id, member?.id ?? null, name, email, phone, seats, amount, amount > 0 ? 'pending' : 'confirmed', amount > 0 ? 0 : 1,
-  ).id;
-  audit(req, 'event.registration', 'event', e.id, { registration: regId });
+  )).id;
+  await audit(req, 'event.registration', 'event', e.id, { registration: regId });
   const s = settings();
   if (amount > 0) {
-    const pr = createPaymentRequest({ purpose: 'event', refId: regId, memberId: member?.id, email, amountCents: amount, description: `${e.title} — ${seats} place(s) — ${name}`, validDays: 30 });
-    queueEmail({ to: email!, subject: `Inscription : ${e.title}`, text: `Bonjour ${name},\n\nVotre inscription à « ${e.title} » (${fmtLocalDateTime(e.starts_at)}) est enregistrée.\nPour la confirmer, réglez ${eur(amount)} :\n${config.baseUrl}/payer/${pr.token}\n\nCommunication structurée : ${pr.structured_ref}`, kind: 'event', memberId: member?.id });
+    const pr = await createPaymentRequest({ purpose: 'event', refId: regId, memberId: member?.id, email, amountCents: amount, description: `${e.title} — ${seats} place(s) — ${name}`, validDays: 30 });
+    await queueEmail({ to: email!, subject: `Inscription : ${e.title}`, text: `Bonjour ${name},\n\nVotre inscription à « ${e.title} » (${fmtLocalDateTime(e.starts_at)}) est enregistrée.\nPour la confirmer, réglez ${eur(amount)} :\n${config.baseUrl}/payer/${pr.token}\n\nCommunication structurée : ${pr.structured_ref}`, kind: 'event', memberId: member?.id });
     return void res.redirect(`/payer/${pr.token}`);
   }
-  queueEmail({ to: email!, subject: `Inscription confirmée : ${e.title}`, text: `Bonjour ${name},\n\nVotre inscription à « ${e.title} » est confirmée.\nQuand : ${fmtLocalDateTime(e.starts_at)}${e.location ? `\nOù : ${e.location}` : ''}\n\nÀ bientôt !\n${s.org_name}`, kind: 'event', memberId: member?.id });
+  await queueEmail({ to: email!, subject: `Inscription confirmée : ${e.title}`, text: `Bonjour ${name},\n\nVotre inscription à « ${e.title} » est confirmée.\nQuand : ${fmtLocalDateTime(e.starts_at)}${e.location ? `\nOù : ${e.location}` : ''}\n\nÀ bientôt !\n${s.org_name}`, kind: 'event', memberId: member?.id });
   res.send(publicPage(req, res, 'Inscription confirmée', html`<div class="card card-body center-box"><div class="success-icon">${icon('check')}</div><h1>Inscription confirmée</h1><p>Un e-mail de confirmation vous a été envoyé.</p><a class="btn btn-secondary" href="/agenda">Retour à l'agenda</a></div>`));
 });
 
@@ -311,11 +311,11 @@ function donatePage(req: Request, res: Response, errors: Record<string, string> 
     </form>`);
 }
 
-r.get('/soutenir', (req, res) => void res.send(donatePage(req, res)));
+r.get('/soutenir', async (req, res) => void res.send(await donatePage(req, res)));
 
-r.post('/soutenir', (req, res) => {
+r.post('/soutenir', async (req, res) => {
   if (isBot(req)) return void res.redirect('/soutenir');
-  if (rateLimited(`donate:${req.clientIp}`, 10, 3600_000)) return void res.status(429).send(publicPage(req, res, 'Don', empty('Trop de demandes', 'Merci de réessayer plus tard.')));
+  if (await rateLimited(`donate:${req.clientIp}`, 10, 3600_000)) return void res.status(429).send(publicPage(req, res, 'Don', empty('Trop de demandes', 'Merci de réessayer plus tard.')));
   const f = new Form(req.body);
   const amount = f.money('amount', { required: true, min: 100 });
   const name = f.text('name', { required: true, max: 120 });
@@ -323,17 +323,17 @@ r.post('/soutenir', (req, res) => {
   const nid = f.text('national_id', { max: 20 });
   if (nid && !isValidNationalId(nid)) f.error('national_id', 'Numéro de registre national invalide.');
   if (!f.bool('consent')) f.error('consent', 'Votre consentement est nécessaire.');
-  if (!f.ok) return void res.status(400).send(donatePage(req, res, f.errors, f.body as Record<string, string>));
-  const member = get<{ id: number }>("SELECT id FROM members WHERE email = ? AND anonymized_at IS NULL LIMIT 1", email);
-  const donationId = run(
+  if (!f.ok) return void res.status(400).send(await donatePage(req, res, f.errors, f.body as Record<string, string>));
+  const member = await get<{ id: number }>("SELECT id FROM members WHERE email = ? AND anonymized_at IS NULL LIMIT 1", email);
+  const donationId = (await run(
     `INSERT INTO donations (ref, member_id, donor_name, donor_email, donor_address, donor_postal_code, donor_city, donor_national_id_enc, amount_cents, date, status, note, anonymous)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'promise', ?, ?)`,
-    nextRef('donation', setting('donation_prefix') || 'DON'), member?.id ?? null, name, email, f.text('address'), f.text('postal_code', { max: 12 }), f.text('city', { max: 100 }),
+    await nextRef('donation', setting('donation_prefix') || 'DON'), member?.id ?? null, name, email, f.text('address'), f.text('postal_code', { max: 12 }), f.text('city', { max: 100 }),
     nid ? encrypt(nid.replace(/\D/g, '')) : null, amount, today(), f.text('note', { max: 500 }), f.bool('anonymous'),
-  ).id;
-  audit(req, 'donation.public', 'donation', donationId);
-  const pr = createPaymentRequest({ purpose: 'donation', refId: donationId, memberId: member?.id, email, amountCents: amount!, description: `Don à ${setting('org_name')} — ${name}`, validDays: 30 });
-  notifyOrg(`Nouveau don annoncé : ${eur(amount)}`, `${name} (${email}) a annoncé un don de ${eur(amount)}.\n${config.baseUrl}/dons/${donationId}`);
+  )).id;
+  await audit(req, 'donation.public', 'donation', donationId);
+  const pr = await createPaymentRequest({ purpose: 'donation', refId: donationId, memberId: member?.id, email, amountCents: amount!, description: `Don à ${setting('org_name')} — ${name}`, validDays: 30 });
+  await notifyOrg(`Nouveau don annoncé : ${eur(amount)}`, `${name} (${email}) a annoncé un don de ${eur(amount)}.\n${config.baseUrl}/dons/${donationId}`);
   res.redirect(`/payer/${pr.token}`);
 });
 
@@ -341,7 +341,7 @@ r.post('/soutenir', (req, res) => {
 // Page de paiement (carte via Stripe ou virement avec communication structurée)
 // ---------------------------------------------------------------------------
 r.get('/payer/:token', async (req, res) => {
-  const pr = getRequestByToken(req.params.token);
+  const pr = await getRequestByToken(req.params.token);
   if (!pr) return void res.status(404).send(publicPage(req, res, 'Paiement', empty('Lien invalide', "Ce lien de paiement n'existe pas ou a expiré.")));
   const s = settings();
   if (pr.status === 'paid') {
@@ -385,23 +385,23 @@ r.get('/payer/:token', async (req, res) => {
 });
 
 r.post('/payer/:token/carte', async (req, res) => {
-  const pr = getRequestByToken(req.params.token);
+  const pr = await getRequestByToken(req.params.token);
   if (!pr || pr.status !== 'open' || !stripeEnabled()) return void res.redirect(`/payer/${req.params.token}`);
-  if (rateLimited(`checkout:${req.clientIp}`, 20, 3600_000)) return void res.status(429).send('Trop de tentatives.');
+  if (await rateLimited(`checkout:${req.clientIp}`, 20, 3600_000)) return void res.status(429).send('Trop de tentatives.');
   const session = await createCheckout({ token: pr.token, amountCents: pr.amount_cents, description: pr.description, email: pr.email });
-  run('UPDATE payment_requests SET stripe_session_id = ? WHERE id = ?', session.id, pr.id);
+  await run('UPDATE payment_requests SET stripe_session_id = ? WHERE id = ?', session.id, pr.id);
   res.redirect(303, session.url);
 });
 
 r.get('/payer/:token/retour', async (req, res) => {
-  const pr = getRequestByToken(req.params.token);
+  const pr = await getRequestByToken(req.params.token);
   if (!pr) return void res.redirect('/');
   // Le webhook fait foi ; la vérification ici accélère la confirmation (et sert sans webhook en local).
   if (pr.status === 'open' && stripeEnabled() && pr.stripe_session_id && req.query.session_id === pr.stripe_session_id) {
     try {
       const s = await retrieveCheckout(pr.stripe_session_id);
       if (s.payment_status === 'paid' && s.client_reference_id === pr.token && s.amount_total === pr.amount_cents && s.currency === 'eur') {
-        fulfillRequest(pr.id, { method: 'stripe', reference: s.payment_intent ?? s.id });
+        await fulfillRequest(pr.id, { method: 'stripe', reference: s.payment_intent ?? s.id });
       }
     } catch (err) {
       console.error('Vérification Stripe impossible', err);
@@ -422,10 +422,10 @@ r.get('/desinscription/:id/:sig', (req, res) => {
     <form method="post">${csrf(req)}<button class="btn btn-primary" type="submit">Confirmer la désinscription</button></form></div>`));
 });
 
-r.post('/desinscription/:id/:sig', (req, res) => {
+r.post('/desinscription/:id/:sig', async (req, res) => {
   if (!unsubOk(req.params.id, req.params.sig)) return void res.redirect('/');
-  run('UPDATE members SET newsletter_consent = 0, updated_at = ? WHERE id = ?', sqlNow(), Number(req.params.id));
-  audit(req, 'member.unsubscribed', 'member', Number(req.params.id));
+  await run('UPDATE members SET newsletter_consent = 0, updated_at = ? WHERE id = ?', sqlNow(), Number(req.params.id));
+  await audit(req, 'member.unsubscribed', 'member', Number(req.params.id));
   res.send(publicPage(req, res, 'Désinscription', html`<div class="card card-body center-box"><div class="success-icon">${icon('check')}</div><h1>C'est noté</h1><p>Vous avez été désinscrit(e) de la lettre d'information.</p></div>`));
 });
 

@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto';
 
 // Base isolée pour les tests
 process.env.DATA_DIR = `./data-test-${process.pid}`;
+process.env.DATABASE_URL ??= 'postgres://test@localhost:5432/test'; // jamais connecté : ces tests n'utilisent pas la base
 
 const { escapeHtml, html, raw } = await import('../src/lib/html.ts');
 const { parseMoney, addMonths, addDays, isDate } = await import('../src/lib/format.ts');
@@ -112,7 +113,6 @@ test('signature des webhooks Stripe', () => {
 
 test.after(async () => {
   const { rmSync } = await import('node:fs');
-  const { db } = await import('../src/db/index.ts');
-  db.close();
+  
   rmSync(process.env.DATA_DIR!, { recursive: true, force: true });
 });

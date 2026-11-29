@@ -5,7 +5,11 @@
       "name": "socius",
       "runtimeExecutable": "node",
       "runtimeArgs": ["src/server.ts"],
-      "port": 3000
+      "port": 3000,
+      "env": {
+        "DATABASE_URL": "postgres://postgres@127.0.0.1:5433/postgres",
+        "DATABASE_POOL_MAX": "1"
+      }
     }
   ]
 }

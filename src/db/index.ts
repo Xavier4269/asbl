@@ -1,88 +1,102 @@
-import { DatabaseSync, type StatementSync, type SQLInputValue } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
+import postgres from 'postgres';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from '../config.ts';
 
-export const db = new DatabaseSync(config.dbFile);
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-  PRAGMA busy_timeout = 5000;
-  PRAGMA synchronous = NORMAL;
-`);
+/**
+ * Accès PostgreSQL (Supabase). Les requêtes s'écrivent avec des « ? » positionnels,
+ * convertis en $1, $2… Toutes les fonctions sont asynchrones.
+ */
+const local = /@(localhost|127\.0\.0\.1)[:/]/.test(config.databaseUrl);
 
-type Param = SQLInputValue | boolean | undefined;
+export const sql = postgres(config.databaseUrl, {
+  prepare: false,                       // compatible avec le pooler Supabase (mode transaction)
+  max: Number(process.env.DATABASE_POOL_MAX) || (process.env.VERCEL ? 3 : 10),
+  idle_timeout: 20,
+  connect_timeout: 15,
+  ssl: local ? false : 'require',
+  onnotice: () => {},
+  types: {
+    // bigint / numeric (COUNT, SUM, identifiants) -> nombre JavaScript
+    num: { to: 1700, from: [20, 1700], serialize: (x: number) => String(x), parse: (x: string) => Number(x) },
+  },
+});
 
-const cache = new Map<string, StatementSync>();
-function stmt(sql: string): StatementSync {
-  let s = cache.get(sql);
-  if (!s) {
-    s = db.prepare(sql);
-    cache.set(sql, s);
+type Param = string | number | boolean | null | undefined | Buffer;
+type Store = { tx?: postgres.TransactionSql; user?: string };
+const ctx = new AsyncLocalStorage<Store>();
+
+/** Exécute fn dans un contexte de requête (utilisateur courant pour l'historique). */
+export const withContext = <T>(fn: () => T): T => ctx.run({}, fn);
+export function setContextUser(label: string | undefined): void {
+  const s = ctx.getStore();
+  if (s) s.user = label;
+}
+
+const cache = new Map<string, string>();
+/** Convertit les « ? » (hors chaînes littérales) en paramètres $n. */
+function toPg(q: string): string {
+  let out = cache.get(q);
+  if (out !== undefined) return out;
+  let n = 0;
+  let inStr = false;
+  out = '';
+  for (const ch of q) {
+    if (ch === "'") inStr = !inStr;
+    out += ch === '?' && !inStr ? `$${++n}` : ch;
   }
-  return s;
+  cache.set(q, out);
+  return out;
 }
 
-function norm(params: Param[]): SQLInputValue[] {
-  return params.map((p) => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p));
+const norm = (params: Param[]) =>
+  params.map((p) => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p)) as postgres.ParameterOrJSON<never>[];
+
+async function exec(q: string, params: Param[]): Promise<postgres.RowList<postgres.Row[]>> {
+  const store = ctx.getStore();
+  const text = toPg(q);
+  const p = norm(params);
+  if (store?.tx) return store.tx.unsafe(text, p);
+  if (store?.user && /^\s*(insert|update|delete)/i.test(q)) {
+    // Écriture hors transaction : on renseigne l'utilisateur pour la table data_history
+    return sql.begin(async (t) => {
+      await t`select set_config('socius.user', ${store.user!}, true)`;
+      return t.unsafe(text, p);
+    }) as Promise<postgres.RowList<postgres.Row[]>>;
+  }
+  return sql.unsafe(text, p);
 }
 
-export function all<T = Record<string, any>>(sql: string, ...params: Param[]): T[] {
-  return stmt(sql).all(...norm(params)) as T[];
+export async function all<T = Record<string, any>>(q: string, ...params: Param[]): Promise<T[]> {
+  return [...(await exec(q, params))] as T[];
 }
 
-export function get<T = Record<string, any>>(sql: string, ...params: Param[]): T | undefined {
-  return stmt(sql).get(...norm(params)) as T | undefined;
+export async function get<T = Record<string, any>>(q: string, ...params: Param[]): Promise<T | undefined> {
+  return (await exec(q, params))[0] as T | undefined;
 }
 
-export function run(sql: string, ...params: Param[]): { changes: number; id: number } {
-  const r = stmt(sql).run(...norm(params));
-  return { changes: Number(r.changes), id: Number(r.lastInsertRowid) };
+export async function run(q: string, ...params: Param[]): Promise<{ changes: number; id: number }> {
+  const isInsert = /^\s*insert/i.test(q) && !/returning/i.test(q);
+  const rows = await exec(isInsert ? `${q} RETURNING *` : q, params);
+  return { changes: rows.count, id: Number((rows[0] as { id?: number } | undefined)?.id ?? 0) };
 }
 
-export function scalar<T = number>(sql: string, ...params: Param[]): T {
-  const row = stmt(sql).get(...norm(params)) as Record<string, unknown> | undefined;
+export async function scalar<T = number>(q: string, ...params: Param[]): Promise<T> {
+  const row = (await exec(q, params))[0];
   return (row ? Object.values(row)[0] : null) as T;
 }
 
-let depth = 0;
-/** Transaction imbriquable (SAVEPOINT). */
-export function tx<T>(fn: () => T): T {
-  const name = `sp${depth++}`;
-  db.exec(`SAVEPOINT ${name}`);
-  try {
-    const result = fn();
-    db.exec(`RELEASE ${name}`);
-    return result;
-  } catch (err) {
-    db.exec(`ROLLBACK TO ${name}`);
-    db.exec(`RELEASE ${name}`);
-    throw err;
-  } finally {
-    depth--;
-  }
+/** Transaction (imbriquable via SAVEPOINT). */
+export async function tx<T>(fn: () => Promise<T>): Promise<T> {
+  const store = ctx.getStore() ?? {};
+  if (store.tx) return store.tx.savepoint(() => ctx.run({ ...store }, fn)) as Promise<T>;
+  return sql.begin(async (t) => {
+    if (store.user) await t`select set_config('socius.user', ${store.user}, true)`;
+    return ctx.run({ ...store, tx: t }, fn);
+  }) as Promise<T>;
 }
 
 // ---------------------------------------------------------------------------
-// Migrations
-// ---------------------------------------------------------------------------
-const migrations: string[] = [readFileSync(path.join(import.meta.dirname, 'schema.sql'), 'utf8')];
-
-export function migrate(): void {
-  db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
-  const current = scalar<number | null>('SELECT MAX(version) FROM schema_version') ?? 0;
-  for (let v = current; v < migrations.length; v++) {
-    tx(() => {
-      db.exec(migrations[v]);
-      run('INSERT INTO schema_version (version) VALUES (?)', v + 1);
-    });
-  }
-}
-
-migrate();
-
-// ---------------------------------------------------------------------------
-// Paramètres (clé/valeur)
+// Paramètres (cache rechargé à chaque requête : plusieurs instances sur Vercel)
 // ---------------------------------------------------------------------------
 export const DEFAULT_SETTINGS: Record<string, string> = {
   org_name: 'Mon ASBL',
@@ -100,7 +114,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   org_color: '#4f46e5',
   org_tax_approved: '0',
   member_ref_prefix: 'ADH',
-  subscription_mode: 'rolling', // rolling | calendar
+  subscription_mode: 'rolling',
   reminder_days_before: '30,7',
   reminder_days_after: '7,30',
   reminders_enabled: '1',
@@ -115,29 +129,24 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   donation_prefix: 'DON',
 };
 
-export function setting(key: string): string {
-  const row = get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key);
-  return row ? row.value : (DEFAULT_SETTINGS[key] ?? '');
+let current: Record<string, string> = { ...DEFAULT_SETTINGS };
+
+export async function loadSettings(): Promise<void> {
+  const rows = await all<{ key: string; value: string }>('SELECT key, value FROM settings');
+  current = { ...DEFAULT_SETTINGS, ...Object.fromEntries(rows.map((r) => [r.key, r.value])) };
 }
 
-export function settings(): Record<string, string> {
-  const out = { ...DEFAULT_SETTINGS };
-  for (const r of all<{ key: string; value: string }>('SELECT key, value FROM settings')) out[r.key] = r.value;
-  return out;
+export const setting = (key: string): string => current[key] ?? DEFAULT_SETTINGS[key] ?? '';
+export const settings = (): Record<string, string> => ({ ...current });
+
+export async function setSetting(key: string, value: string): Promise<void> {
+  await run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, value);
+  current[key] = value;
 }
 
-export function setSetting(key: string, value: string): void {
-  run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value);
-}
-
-/** Génère la prochaine référence de la forme PREFIX-AAAA-0001 (ou PREFIX-00001 si yearly=false). */
-export function nextRef(counter: string, prefix: string, yearly = true): string {
-  return tx(() => {
-    const year = new Date().getFullYear();
-    const key = yearly ? `${counter}:${year}` : counter;
-    run('INSERT INTO counters (key, value) VALUES (?, 0) ON CONFLICT(key) DO NOTHING', key);
-    run('UPDATE counters SET value = value + 1 WHERE key = ?', key);
-    const n = scalar<number>('SELECT value FROM counters WHERE key = ?', key);
-    return yearly ? `${prefix}${year}-${String(n).padStart(4, '0')}` : `${prefix}-${String(n).padStart(5, '0')}`;
-  });
+/** Prochaine référence : PREFIX2026-0001 (annuelle) ou PREFIX-00001. */
+export async function nextRef(counter: string, prefix: string, yearly = true): Promise<string> {
+  const year = new Date().getFullYear();
+  const n = await scalar<number>('SELECT next_counter(?)', yearly ? `${counter}:${year}` : counter);
+  return yearly ? `${prefix}${year}-${String(n).padStart(4, '0')}` : `${prefix}-${String(n).padStart(5, '0')}`;
 }

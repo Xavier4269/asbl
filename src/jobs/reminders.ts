@@ -13,7 +13,7 @@ const parseOffsets = (s: string): number[] =>
  * Seuils : J-x avant échéance et J+x après. Pour chaque membre, seul le seuil
  * le plus proche atteint est envoyé, une seule fois par période.
  */
-export function runReminders(force = false): number {
+export async function runReminders(force = false): Promise<number> {
   const s = settings();
   if (s.reminders_enabled !== '1' && !force) return 0;
   const before = parseOffsets(s.reminder_days_before);
@@ -23,7 +23,7 @@ export function runReminders(force = false): number {
   const minThreshold = Math.min(...thresholds);
   const t = today();
 
-  const members = all<Member & { type_label: string; amount_cents: number }>(
+  const members = await all<Member & { type_label: string; amount_cents: number }>(
     `SELECT m.*, mt.label AS type_label, mt.amount_cents FROM members m JOIN member_types mt ON mt.id = m.type_id
      WHERE m.status = 'active' AND mt.subscription_required = 1 AND m.email IS NOT NULL AND m.subscription_end IS NOT NULL`,
   );
@@ -35,12 +35,12 @@ export function runReminders(force = false): number {
     const reached = thresholds.filter((o) => du <= o);
     if (!reached.length) continue;
     const offset = Math.min(...reached);
-    if (get('SELECT 1 FROM reminders_sent WHERE member_id = ? AND period_end = ? AND offset_days <= ?', m.id, m.subscription_end, offset)) continue;
+    if (await get('SELECT 1 FROM reminders_sent WHERE member_id = ? AND period_end = ? AND offset_days <= ?', m.id, m.subscription_end, offset)) continue;
 
-    const req = renewalRequest(m.id);
+    const req = await renewalRequest(m.id);
     const link = req ? paymentLink(req.token) : '';
     const late = du < 0;
-    queueEmail({
+    await queueEmail({
       to: m.email!,
       subject: late ? `Votre cotisation ${s.org_name} a expiré` : `Votre cotisation ${s.org_name} arrive à échéance`,
       text:
@@ -55,9 +55,9 @@ export function runReminders(force = false): number {
       kind: 'reminder',
       memberId: m.id,
     });
-    run('INSERT OR IGNORE INTO reminders_sent (member_id, period_end, offset_days) VALUES (?, ?, ?)', m.id, m.subscription_end, offset);
+    await run('INSERT INTO reminders_sent (member_id, period_end, offset_days) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', m.id, m.subscription_end, offset);
     sent++;
   }
-  if (sent) audit(null, 'reminders.sent', 'member', null, { count: sent });
+  if (sent) await audit(null, 'reminders.sent', 'member', null, { count: sent });
   return sent;
 }

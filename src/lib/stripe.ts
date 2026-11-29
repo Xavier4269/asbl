@@ -42,8 +42,8 @@ export interface CheckoutSession {
   payment_intent: string | null;
 }
 
-export function createCheckout(opts: { token: string; amountCents: number; description: string; email?: string | null }): Promise<CheckoutSession> {
-  return call<CheckoutSession>(
+export async function createCheckout(opts: { token: string; amountCents: number; description: string; email?: string | null }): Promise<CheckoutSession> {
+  return await call<CheckoutSession>(
     'POST',
     '/checkout/sessions',
     {
@@ -60,7 +60,7 @@ export function createCheckout(opts: { token: string; amountCents: number; descr
   );
 }
 
-export const retrieveCheckout = (id: string): Promise<CheckoutSession> => call<CheckoutSession>('GET', `/checkout/sessions/${encodeURIComponent(id)}`);
+export const retrieveCheckout = async (id: string): Promise<CheckoutSession> => await call<CheckoutSession>('GET', `/checkout/sessions/${encodeURIComponent(id)}`);
 
 /** Vérifie la signature d'un webhook Stripe (en-tête Stripe-Signature), tolérance 5 min. */
 export function verifyWebhookSignature(payload: Buffer, header: string | undefined, secret = config.stripe.webhookSecret, now = Date.now()): boolean {

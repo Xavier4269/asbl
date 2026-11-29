@@ -32,15 +32,15 @@ interface Donation {
 
 const TAX_MIN = 4000; // 40 € par année civile (Belgique)
 
-r.get('/', requirePerm('finance:read'), (req, res) => {
+r.get('/', requirePerm('finance:read'), async (req, res) => {
   const year = qs(req.query.annee) || today().slice(0, 4);
   const status = qs(req.query.statut);
-  const rows = all<Donation>(
+  const rows = await all<Donation>(
     `SELECT * FROM donations WHERE substr(date,1,4) = ? ${status in STATUS ? 'AND status = ?' : "AND ? = ''"} ORDER BY date DESC, id DESC LIMIT 500`, year, status in STATUS ? status : '');
-  const paid = scalar("SELECT COALESCE(SUM(amount_cents),0) FROM donations WHERE status = 'paid' AND substr(date,1,4) = ?", year);
-  const pending = scalar("SELECT COALESCE(SUM(amount_cents),0) FROM donations WHERE status IN ('promise','validated') AND substr(date,1,4) = ?", year);
-  const donors = scalar("SELECT COUNT(DISTINCT COALESCE(donor_email, donor_name)) FROM donations WHERE status = 'paid' AND substr(date,1,4) = ?", year);
-  const years = all<{ y: string }>('SELECT DISTINCT substr(date,1,4) AS y FROM donations ORDER BY y DESC').map((x) => x.y);
+  const paid = await scalar("SELECT COALESCE(SUM(amount_cents),0) FROM donations WHERE status = 'paid' AND substr(date,1,4) = ?", year);
+  const pending = await scalar("SELECT COALESCE(SUM(amount_cents),0) FROM donations WHERE status IN ('promise','validated') AND substr(date,1,4) = ?", year);
+  const donors = await scalar("SELECT COUNT(DISTINCT COALESCE(donor_email, donor_name)) FROM donations WHERE status = 'paid' AND substr(date,1,4) = ?", year);
+  const years = (await all<{ y: string }>('SELECT DISTINCT substr(date,1,4) AS y FROM donations ORDER BY y DESC')).map((x) => x.y);
   if (!years.includes(year)) years.unshift(year);
   res.send(appPage(req, res, 'Dons', html`
     ${pageHeader('Dons', { subtitle: 'Suivi des dons, promesses et attestations fiscales.',
@@ -54,7 +54,7 @@ r.get('/', requirePerm('finance:read'), (req, res) => {
   `));
 });
 
-function donationForm(req: Request, res: Response, v: Record<string, string>, errors: Record<string, string> = {}): string {
+async function donationForm(req: Request, res: Response, v: Record<string, string>, errors: Record<string, string> = {}): Promise<string> {
   return appPage(req, res, 'Nouveau don', html`
     ${pageHeader('Enregistrer un don', { crumbs: [['Dons', '/dons']] })}
     <form method="post" class="card card-body stack">${csrf(req)}
@@ -73,7 +73,7 @@ function donationForm(req: Request, res: Response, v: Record<string, string>, er
         ${field('N° de registre national', input('national_id', v.national_id, { maxlength: 20, autocomplete: 'off' }), { error: errors.national_id, hint: 'Requis pour l’attestation fiscale. Chiffré.' })}</div>
       <div class="grid-2">
         ${field('Moyen de paiement (si payé)', select('method', Object.entries(PAYMENT_METHODS).filter(([k]) => k !== 'stripe') as [string, string][], v.method ?? 'transfer'))}
-        ${field('Compte', select('account_id', all<{ id: number; label: string }>('SELECT id, label FROM bank_accounts WHERE active = 1').map((a) => [a.id, a.label]), v.account_id))}
+        ${field('Compte', select('account_id', (await all<{ id: number; label: string }>('SELECT id, label FROM bank_accounts WHERE active = 1')).map((a) => [a.id, a.label]), v.account_id))}
       </div>
       ${field('Note', textarea('note', v.note, 2, 500))}
       ${checkbox('anonymous', v.anonymous, 'Don anonyme (ne pas citer le donateur)')}
@@ -81,9 +81,9 @@ function donationForm(req: Request, res: Response, v: Record<string, string>, er
     </form>`);
 }
 
-r.get('/nouveau', requirePerm('finance:write'), (req, res) => void res.send(donationForm(req, res, {})));
+r.get('/nouveau', requirePerm('finance:write'), async (req, res) => void res.send(await donationForm(req, res, {})));
 
-r.post('/nouveau', requirePerm('finance:write'), (req, res) => {
+r.post('/nouveau', requirePerm('finance:write'), async (req, res) => {
   const f = new Form(req.body);
   const amount = f.money('amount', { required: true, min: 1 });
   const date = f.date('date', { required: true });
@@ -92,40 +92,40 @@ r.post('/nouveau', requirePerm('finance:write'), (req, res) => {
   const email = f.email('donor_email');
   const nid = f.text('national_id', { max: 20 });
   if (nid && !isValidNationalId(nid)) f.error('national_id', 'Numéro invalide.');
-  if (!f.ok) return void res.status(400).send(donationForm(req, res, f.body as Record<string, string>, f.errors));
-  const member = email ? get<{ id: number }>('SELECT id FROM members WHERE email = ? AND anonymized_at IS NULL', email) : undefined;
-  const id = tx(() => {
-    const did = run(
+  if (!f.ok) return void res.status(400).send(await donationForm(req, res, f.body as Record<string, string>, f.errors));
+  const member = email ? await get<{ id: number }>('SELECT id FROM members WHERE email = ? AND anonymized_at IS NULL', email) : undefined;
+  const id = await tx(async () => {
+    const did = (await run(
       `INSERT INTO donations (ref, member_id, donor_name, donor_company, donor_email, donor_address, donor_postal_code, donor_city, donor_national_id_enc, amount_cents, date, status, project, note, anonymous)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      nextRef('donation', setting('donation_prefix') || 'DON'), member?.id ?? null, name, f.text('donor_company', { max: 120 }), email, f.text('donor_address'),
+      await nextRef('donation', setting('donation_prefix') || 'DON'), member?.id ?? null, name, f.text('donor_company', { max: 120 }), email, f.text('donor_address'),
       f.text('donor_postal_code', { max: 12 }), f.text('donor_city', { max: 100 }), nid ? encrypt(nid.replace(/\D/g, '')) : null, amount, date, status,
       f.text('project', { max: 120 }), f.text('note', { max: 500 }), f.bool('anonymous'),
-    ).id;
+    )).id;
     if (status === 'paid') {
       const method = f.oneOf('method', Object.keys(PAYMENT_METHODS)) ?? 'transfer';
-      run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, donation_id, member_id, created_by) VALUES (?, ?, ?, ?, ?, 'donation', ?, ?, ?)",
-        f.int('account_id') ?? defaultAccount(method), date, amount, method, `Don ${name}`, did, member?.id ?? null, req.user!.id);
+      await run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, donation_id, member_id, created_by) VALUES (?, ?, ?, ?, ?, 'donation', ?, ?, ?)",
+        f.int('account_id') ?? await defaultAccount(method), date, amount, method, `Don ${name}`, did, member?.id ?? null, req.user!.id);
     }
     return did;
   });
-  audit(req, 'donation.created', 'donation', id, { amount });
+  await audit(req, 'donation.created', 'donation', id, { amount });
   flash(res, 'success', 'Don enregistré.');
   res.redirect(`/dons/${id}`);
 });
 
-const loadDonation = (req: Request): Donation => {
-  const d = get<Donation>('SELECT * FROM donations WHERE id = ?', Number(req.params.id));
+const loadDonation = async (req: Request): Promise<Donation> => {
+  const d = await get<Donation>('SELECT * FROM donations WHERE id = ?', Number(req.params.id));
   if (!d) throw new NotFoundError('Don');
   return d;
 };
 
-r.get('/attestations', requirePerm('finance:read'), (req, res) => {
+r.get('/attestations', requirePerm('finance:read'), async (req, res) => {
   const year = qs(req.query.annee) || String(Number(today().slice(0, 4)) - 1);
   const s = settings();
-  const donors = all<{ key: string; donor_name: string; donor_email: string | null; total: number; n: number; has_nid: number }>(
+  const donors = await all<{ key: string; donor_name: string; donor_email: string | null; total: number; n: number; has_nid: number }>(
     `SELECT LOWER(COALESCE(donor_email, donor_name)) AS key, MAX(donor_name) AS donor_name, MAX(donor_email) AS donor_email, SUM(amount_cents) AS total, COUNT(*) AS n,
-       MAX(donor_national_id_enc IS NOT NULL) AS has_nid
+       MAX(CASE WHEN donor_national_id_enc IS NOT NULL THEN 1 ELSE 0 END) AS has_nid
      FROM donations WHERE status = 'paid' AND substr(date,1,4) = ? GROUP BY key ORDER BY total DESC`, year);
   res.send(appPage(req, res, 'Attestations fiscales', html`
     ${pageHeader(`Attestations fiscales ${year}`, { crumbs: [['Dons', '/dons']], subtitle: 'Dons cumulés par donateur sur l’année civile (seuil légal : 40 €).',
@@ -139,35 +139,35 @@ r.get('/attestations', requirePerm('finance:read'), (req, res) => {
     </tbody></table>` : empty('Aucun don payé', `Aucun don encaissé en ${year}.`), { flush: true })}`));
 });
 
-function donorDonations(year: string, key: string): Donation[] {
-  return all<Donation>("SELECT * FROM donations WHERE status = 'paid' AND substr(date,1,4) = ? AND LOWER(COALESCE(donor_email, donor_name)) = ? ORDER BY date", year, key.toLowerCase());
+async function donorDonations(year: string, key: string): Promise<Donation[]> {
+  return await all<Donation>("SELECT * FROM donations WHERE status = 'paid' AND substr(date,1,4) = ? AND LOWER(COALESCE(donor_email, donor_name)) = ? ORDER BY date", year, key.toLowerCase());
 }
 
-r.get('/attestations.csv', requirePerm('finance:read'), (req, res) => {
+r.get('/attestations.csv', requirePerm('finance:read'), async (req, res) => {
   const year = qs(req.query.annee) || today().slice(0, 4);
-  const keys = all<{ key: string }>("SELECT DISTINCT LOWER(COALESCE(donor_email, donor_name)) AS key FROM donations WHERE status = 'paid' AND substr(date,1,4) = ?", year);
+  const keys = await all<{ key: string }>("SELECT DISTINCT LOWER(COALESCE(donor_email, donor_name)) AS key FROM donations WHERE status = 'paid' AND substr(date,1,4) = ?", year);
   const rows: unknown[][] = [];
   for (const { key } of keys) {
-    const ds = donorDonations(year, key);
+    const ds = await donorDonations(year, key);
     const total = ds.reduce((s, d) => s + d.amount_cents, 0);
     if (total < TAX_MIN) continue;
     const last = ds[ds.length - 1];
     const nid = ds.map((d) => decrypt(d.donor_national_id_enc)).find(Boolean) ?? '';
     rows.push([last.donor_name, nid, last.donor_address, last.donor_postal_code, last.donor_city, last.donor_country, (total / 100).toFixed(2).replace('.', ','), ds.map((d) => d.ref).join(' ')]);
   }
-  audit(req, 'donation.tax_export', 'donation', null, { year, count: rows.length });
+  await audit(req, 'donation.tax_export', 'donation', null, { year, count: rows.length });
   sendCsv(res, `attestations-fiscales-${year}.csv`, ['Nom', 'N° national', 'Adresse', 'Code postal', 'Localité', 'Pays', 'Montant total', 'Références'], rows);
 });
 
-r.get('/attestation', requirePerm('finance:read'), (req, res) => {
+r.get('/attestation', requirePerm('finance:read'), async (req, res) => {
   const year = qs(req.query.annee);
-  const ds = donorDonations(year, qs(req.query.donateur));
+  const ds = await donorDonations(year, qs(req.query.donateur));
   if (!ds.length) throw new NotFoundError('Donateur');
   const total = ds.reduce((s, d) => s + d.amount_cents, 0);
   const d = ds[ds.length - 1];
   const nid = ds.map((x) => decrypt(x.donor_national_id_enc)).find(Boolean) ?? '';
   const o = settings();
-  audit(req, 'donation.tax_certificate', 'donation', d.id, { year });
+  await audit(req, 'donation.tax_certificate', 'donation', d.id, { year });
   res.send(printPage(`Attestation ${year}`, html`<div class="doc">
     <header class="doc-head"><div><h1>${o.org_name}</h1><p>${o.org_legal_form}${o.org_company_number ? ` · BCE ${o.org_company_number}` : ''}</p><p class="muted">${o.org_address}<br>${o.org_postal_code} ${o.org_city}</p></div>
       <div class="right"><h2>Attestation de dons</h2><p>Année ${year}</p><p class="muted small">Modèle 281.71</p></div></header>
@@ -180,12 +180,12 @@ r.get('/attestation', requirePerm('finance:read'), (req, res) => {
   </div>`));
 });
 
-r.get('/:id', requirePerm('finance:read'), (req, res) => {
-  const d = loadDonation(req);
+r.get('/:id', requirePerm('finance:read'), async (req, res) => {
+  const d = await loadDonation(req);
   const w = can(req.user, 'finance:write');
   const nid = decrypt(d.donor_national_id_enc);
-  const pr = get<{ token: string; structured_ref: string }>("SELECT token, structured_ref FROM payment_requests WHERE purpose = 'donation' AND ref_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", d.id);
-  const pay = get<{ date: string; method: string }>('SELECT date, method FROM payments WHERE donation_id = ? LIMIT 1', d.id);
+  const pr = await get<{ token: string; structured_ref: string }>("SELECT token, structured_ref FROM payment_requests WHERE purpose = 'donation' AND ref_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", d.id);
+  const pay = await get<{ date: string; method: string }>('SELECT date, method FROM payments WHERE donation_id = ? LIMIT 1', d.id);
   res.send(appPage(req, res, `Don ${d.ref}`, html`
     ${pageHeader(`${d.donor_name} — ${eur(d.amount_cents)}`, { crumbs: [['Dons', '/dons']], subtitle: html`${d.ref} · ${fmtDate(d.date)} · ${statusBadge(STATUS, d.status)}`,
       actions: w ? html`
@@ -202,7 +202,7 @@ r.get('/:id', requirePerm('finance:read'), (req, res) => {
           <dt>Fiche adhérent</dt><dd>${d.member_id ? html`<a href="/adherents/${d.member_id}">Voir</a>` : '—'}</dd>
           <dt>Projet</dt><dd>${d.project ?? '—'}</dd><dt>Anonyme</dt><dd>${d.anonymous ? 'Oui' : 'Non'}</dd>
           <dt>Note</dt><dd>${d.note ?? '—'}</dd></dl>`)}
-        ${documentsCard(req, 'donation', d.id, `/dons/${d.id}/documents`)}
+        ${await documentsCard(req, 'donation', d.id, `/dons/${d.id}/documents`)}
       </div>
       ${card('Paiement', pay ? html`<p>Encaissé le <strong>${fmtDate(pay.date)}</strong> (${PAYMENT_METHODS[pay.method]}).</p>`
         : pr ? html`<p>Lien de paiement envoyé.</p><p><code>${pr.structured_ref}</code></p><a class="btn btn-ghost btn-sm" href="${paymentLink(pr.token)}" target="_blank">Ouvrir la page de paiement</a>`
@@ -210,37 +210,37 @@ r.get('/:id', requirePerm('finance:read'), (req, res) => {
     </div>`));
 });
 
-r.post('/:id/encaisser', requirePerm('finance:write'), (req, res) => {
-  const d = loadDonation(req);
+r.post('/:id/encaisser', requirePerm('finance:write'), async (req, res) => {
+  const d = await loadDonation(req);
   if (d.status === 'paid' || d.status === 'cancelled') return void res.redirect(`/dons/${d.id}`);
-  tx(() => {
-    run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, donation_id, member_id, created_by) VALUES (?, ?, ?, 'transfer', ?, 'donation', ?, ?, ?)",
-      defaultAccount('transfer'), today(), d.amount_cents, `Don ${d.donor_name}`, d.id, d.member_id, req.user!.id);
-    run("UPDATE donations SET status = 'paid' WHERE id = ?", d.id);
-    run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'donation' AND ref_id = ? AND status = 'open'", d.id);
+  await tx(async () => {
+    await run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, donation_id, member_id, created_by) VALUES (?, ?, ?, 'transfer', ?, 'donation', ?, ?, ?)",
+      await defaultAccount('transfer'), today(), d.amount_cents, `Don ${d.donor_name}`, d.id, d.member_id, req.user!.id);
+    await run("UPDATE donations SET status = 'paid' WHERE id = ?", d.id);
+    await run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'donation' AND ref_id = ? AND status = 'open'", d.id);
   });
-  if (d.donor_email) queueEmail({ to: d.donor_email, subject: `Merci pour votre don — ${setting('org_name')}`, text: `Bonjour ${d.donor_name},\n\nNous avons bien reçu votre don de ${eur(d.amount_cents)} (réf. ${d.ref}). Un immense merci pour votre générosité !`, kind: 'receipt', memberId: d.member_id });
-  audit(req, 'donation.paid', 'donation', d.id);
+  if (d.donor_email) await queueEmail({ to: d.donor_email, subject: `Merci pour votre don — ${setting('org_name')}`, text: `Bonjour ${d.donor_name},\n\nNous avons bien reçu votre don de ${eur(d.amount_cents)} (réf. ${d.ref}). Un immense merci pour votre générosité !`, kind: 'receipt', memberId: d.member_id });
+  await audit(req, 'donation.paid', 'donation', d.id);
   flash(res, 'success', 'Don encaissé.');
   res.redirect(`/dons/${d.id}`);
 });
 
-r.post('/:id/lien', requirePerm('finance:write'), (req, res) => {
-  const d = loadDonation(req);
+r.post('/:id/lien', requirePerm('finance:write'), async (req, res) => {
+  const d = await loadDonation(req);
   if (!d.donor_email || d.status === 'paid') return void res.redirect(`/dons/${d.id}`);
-  const pr = createPaymentRequest({ purpose: 'donation', refId: d.id, memberId: d.member_id, email: d.donor_email, amountCents: d.amount_cents, description: `Don à ${setting('org_name')} — ${d.donor_name}` });
-  queueEmail({ to: d.donor_email, subject: `Votre don à ${setting('org_name')}`, text: `Bonjour ${d.donor_name},\n\nMerci pour votre promesse de don de ${eur(d.amount_cents)}.\nVous pouvez le régler ici : ${paymentLink(pr.token)}\n\nCommunication structurée : ${pr.structured_ref}`, kind: 'system', memberId: d.member_id });
-  audit(req, 'donation.payment_link', 'donation', d.id);
+  const pr = await createPaymentRequest({ purpose: 'donation', refId: d.id, memberId: d.member_id, email: d.donor_email, amountCents: d.amount_cents, description: `Don à ${setting('org_name')} — ${d.donor_name}` });
+  await queueEmail({ to: d.donor_email, subject: `Votre don à ${setting('org_name')}`, text: `Bonjour ${d.donor_name},\n\nMerci pour votre promesse de don de ${eur(d.amount_cents)}.\nVous pouvez le régler ici : ${paymentLink(pr.token)}\n\nCommunication structurée : ${pr.structured_ref}`, kind: 'system', memberId: d.member_id });
+  await audit(req, 'donation.payment_link', 'donation', d.id);
   flash(res, 'success', 'Lien de paiement envoyé.');
   res.redirect(`/dons/${d.id}`);
 });
 
-r.post('/:id/annuler', requirePerm('finance:write'), (req, res) => {
-  const d = loadDonation(req);
+r.post('/:id/annuler', requirePerm('finance:write'), async (req, res) => {
+  const d = await loadDonation(req);
   if (d.status !== 'paid') {
-    run("UPDATE donations SET status = 'cancelled' WHERE id = ?", d.id);
-    run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'donation' AND ref_id = ? AND status = 'open'", d.id);
-    audit(req, 'donation.cancelled', 'donation', d.id);
+    await run("UPDATE donations SET status = 'cancelled' WHERE id = ?", d.id);
+    await run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'donation' AND ref_id = ? AND status = 'open'", d.id);
+    await audit(req, 'donation.cancelled', 'donation', d.id);
   }
   res.redirect(`/dons/${d.id}`);
 });

@@ -16,15 +16,15 @@ if (!email || !EMAIL_RE.test(email)) {
   process.exit(1);
 }
 
-const existing = get<{ id: number; role: string }>('SELECT id, role FROM users WHERE email = ?', email.toLowerCase());
+const existing = await get<{ id: number; role: string }>('SELECT id, role FROM users WHERE email = ?', email.toLowerCase());
 let id: number;
 if (existing) {
-  run("UPDATE users SET role = 'admin', active = 1, member_id = NULL WHERE id = ?", existing.id);
+  await run("UPDATE users SET role = 'admin', active = 1, member_id = NULL WHERE id = ?", existing.id);
   id = existing.id;
   console.log(`Compte existant promu administrateur : ${email}`);
 } else {
-  id = run("INSERT INTO users (email, name, role) VALUES (?, ?, 'admin')", email.toLowerCase(), name).id;
+  id = (await run("INSERT INTO users (email, name, role) VALUES (?, ?, 'admin')", email.toLowerCase(), name)).id;
   console.log(`Administrateur créé : ${email}`);
 }
-console.log(`\nOuvrez ce lien pour choisir le mot de passe (valable 7 jours) :\n${issueUserToken(id, 'invite')}\n`);
+console.log(`\nOuvrez ce lien pour choisir le mot de passe (valable 7 jours) :\n${await issueUserToken(id, 'invite')}\n`);
 process.exit(0);

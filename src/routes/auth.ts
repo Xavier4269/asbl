@@ -60,43 +60,43 @@ r.post('/connexion', async (req, res) => {
   const password = f.raw('password').slice(0, 200);
   const generic = 'E-mail ou mot de passe incorrect.';
 
-  if (rateLimited(`login-ip:${req.clientIp}`, 30, 15 * 60_000) || rateLimited(`login-email:${email}`, 10, 15 * 60_000)) {
-    audit(req, 'auth.rate_limited', 'user', null, { email });
+  if (await rateLimited(`login-ip:${req.clientIp}`, 30, 15 * 60_000) || await rateLimited(`login-email:${email}`, 10, 15 * 60_000)) {
+    await audit(req, 'auth.rate_limited', 'user', null, { email });
     return void res.status(429).send(loginForm(req, res, 'Trop de tentatives. Réessayez dans quelques minutes.', email));
   }
 
-  const user = get<User & { password_hash: string | null; locked_until: string | null; failed_logins: number }>(
+  const user = await get<User & { password_hash: string | null; locked_until: string | null; failed_logins: number }>(
     'SELECT * FROM users WHERE email = ?', email,
   );
   const ok = await verifyPassword(password, user?.password_hash);
 
   if (!user || !user.active) {
-    audit(req, 'auth.login_failed', 'user', null, { email });
+    await audit(req, 'auth.login_failed', 'user', null, { email });
     return void res.status(401).send(loginForm(req, res, generic, email));
   }
   if (user.locked_until && user.locked_until > sqlNow()) {
-    audit(req, 'auth.login_locked', 'user', user.id);
+    await audit(req, 'auth.login_locked', 'user', user.id);
     return void res.status(423).send(loginForm(req, res, `Compte temporairement verrouillé après plusieurs échecs. Réessayez dans ${LOCK_MINUTES} minutes.`, email));
   }
   if (!ok) {
     const fails = user.failed_logins + 1;
-    run('UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?', fails >= MAX_FAILS ? 0 : fails, fails >= MAX_FAILS ? sqlNow(LOCK_MINUTES * 60_000) : null, user.id);
-    audit(req, fails >= MAX_FAILS ? 'auth.account_locked' : 'auth.login_failed', 'user', user.id);
+    await run('UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?', fails >= MAX_FAILS ? 0 : fails, fails >= MAX_FAILS ? sqlNow(LOCK_MINUTES * 60_000) : null, user.id);
+    await audit(req, fails >= MAX_FAILS ? 'auth.account_locked' : 'auth.login_failed', 'user', user.id);
     return void res.status(401).send(loginForm(req, res, generic, email));
   }
 
-  resetRate(`login-email:${email}`);
-  run('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?', user.id);
-  destroySession(req, res); // fixation de session : toujours un nouveau jeton
-  createSession(req, res, user.id, !!user.totp_enabled);
+  await resetRate(`login-email:${email}`);
+  await run('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?', user.id);
+  await destroySession(req, res); // fixation de session : toujours un nouveau jeton
+  await createSession(req, res, user.id, !!user.totp_enabled);
 
   if (user.totp_enabled) {
     const next = safeNext(f.raw('next'));
     return void res.redirect(`/connexion/2fa${next ? `?next=${encodeURIComponent(next)}` : ''}`);
   }
-  run('UPDATE users SET last_login_at = ? WHERE id = ?', sqlNow(), user.id);
+  await run('UPDATE users SET last_login_at = ? WHERE id = ?', sqlNow(), user.id);
   req.user = user;
-  audit(req, 'auth.login', 'user', user.id);
+  await audit(req, 'auth.login', 'user', user.id);
   res.redirect(safeNext(f.raw('next')) || landing(user));
 });
 
@@ -118,43 +118,43 @@ r.get('/connexion/2fa', requireLogin, (req, res) => {
   `));
 });
 
-r.post('/connexion/2fa', requireLogin, (req, res) => {
+r.post('/connexion/2fa', requireLogin, async (req, res) => {
   const user = req.user!;
   if (!req.mfaPending) return void res.redirect(landing(user));
   const key = `mfa:${req.sessionId}`;
-  if (rateLimited(key, 5, 15 * 60_000)) {
-    audit(req, 'auth.mfa_too_many', 'user', user.id);
-    destroySession(req, res);
+  if (await rateLimited(key, 5, 15 * 60_000)) {
+    await audit(req, 'auth.mfa_too_many', 'user', user.id);
+    await destroySession(req, res);
     flash(res, 'error', 'Trop de codes invalides. Reconnectez-vous.');
     return void res.redirect('/connexion');
   }
   const f = new Form(req.body);
   const step = verifyTotp(decrypt(user.totp_secret_enc), f.raw('code'), user.totp_last_step);
   if (step === null) {
-    audit(req, 'auth.mfa_failed', 'user', user.id);
+    await audit(req, 'auth.mfa_failed', 'user', user.id);
     flash(res, 'error', 'Code invalide. Réessayez.');
     return void res.redirect('/connexion/2fa');
   }
-  resetRate(key);
-  run('UPDATE users SET totp_last_step = ?, last_login_at = ? WHERE id = ?', step, sqlNow(), user.id);
-  completeMfa(req);
-  audit(req, 'auth.login', 'user', user.id, { mfa: true });
+  await resetRate(key);
+  await run('UPDATE users SET totp_last_step = ?, last_login_at = ? WHERE id = ?', step, sqlNow(), user.id);
+  await completeMfa(req);
+  await audit(req, 'auth.login', 'user', user.id, { mfa: true });
   res.redirect(safeNext(f.raw('next')) || landing(user));
 });
 
-r.post('/deconnexion', (req, res) => {
-  if (req.user) audit(req, 'auth.logout', 'user', req.user.id);
-  destroySession(req, res);
+r.post('/deconnexion', async (req, res) => {
+  if (req.user) await audit(req, 'auth.logout', 'user', req.user.id);
+  await destroySession(req, res);
   res.redirect('/connexion');
 });
 
 // ---------------------------------------------------------------------------
 // Mot de passe oublié / invitation
 // ---------------------------------------------------------------------------
-export function issueUserToken(userId: number, purpose: 'reset' | 'invite'): string {
+export async function issueUserToken(userId: number, purpose: 'reset' | 'invite'): Promise<string> {
   const token = randomToken(32);
-  run('UPDATE user_tokens SET used_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL', sqlNow(), userId, purpose);
-  run(
+  await run('UPDATE user_tokens SET used_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL', sqlNow(), userId, purpose);
+  await run(
     'INSERT INTO user_tokens (id, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)',
     sha256(token), userId, purpose, sqlNow((purpose === 'invite' ? 7 * 24 : 1) * 3600_000),
   );
@@ -174,20 +174,20 @@ r.get('/mot-de-passe-oublie', (req, res) => {
   `));
 });
 
-r.post('/mot-de-passe-oublie', (req, res) => {
+r.post('/mot-de-passe-oublie', async (req, res) => {
   const f = new Form(req.body);
   const email = f.email('email');
-  if (email && !rateLimited(`reset-ip:${req.clientIp}`, 5, 3600_000) && !rateLimited(`reset-email:${email}`, 3, 3600_000)) {
-    const user = get<User>('SELECT * FROM users WHERE email = ? AND active = 1', email);
+  if (email && !await rateLimited(`reset-ip:${req.clientIp}`, 5, 3600_000) && !await rateLimited(`reset-email:${email}`, 3, 3600_000)) {
+    const user = await get<User>('SELECT * FROM users WHERE email = ? AND active = 1', email);
     if (user) {
-      const link = issueUserToken(user.id, 'reset');
-      queueEmail({
+      const link = await issueUserToken(user.id, 'reset');
+      await queueEmail({
         to: user.email,
         subject: `Réinitialisation de votre mot de passe — ${setting('org_name')}`,
         text: `Bonjour ${user.name},\n\nPour choisir un nouveau mot de passe, ouvrez ce lien (valable 1 heure) :\n${link}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.`,
         kind: 'security',
       });
-      audit(req, 'auth.reset_requested', 'user', user.id);
+      await audit(req, 'auth.reset_requested', 'user', user.id);
     }
   }
   // Réponse identique que le compte existe ou non (pas d'énumération)
@@ -195,9 +195,9 @@ r.post('/mot-de-passe-oublie', (req, res) => {
   res.redirect('/connexion');
 });
 
-function tokenUser(token: string) {
+async function tokenUser(token: string) {
   if (!/^[A-Za-z0-9_-]{30,60}$/.test(token)) return undefined;
-  return get<{ token_id: string; purpose: string; user_id: number; email: string; name: string }>(
+  return await get<{ token_id: string; purpose: string; user_id: number; email: string; name: string }>(
     `SELECT t.id AS token_id, t.purpose, u.id AS user_id, u.email, u.name FROM user_tokens t JOIN users u ON u.id = t.user_id
      WHERE t.id = ? AND t.used_at IS NULL AND t.expires_at > ? AND u.active = 1`,
     sha256(token), sqlNow(),
@@ -218,8 +218,8 @@ function resetForm(req: Request, res: Response, token: string, t: { purpose: str
   `);
 }
 
-r.get('/mot-de-passe/:token', (req, res) => {
-  const t = tokenUser(req.params.token);
+r.get('/mot-de-passe/:token', async (req, res) => {
+  const t = await tokenUser(req.params.token);
   if (!t) {
     flash(res, 'error', 'Ce lien est invalide ou a expiré. Faites une nouvelle demande.');
     return void res.redirect('/mot-de-passe-oublie');
@@ -228,7 +228,7 @@ r.get('/mot-de-passe/:token', (req, res) => {
 });
 
 r.post('/mot-de-passe/:token', async (req, res) => {
-  const t = tokenUser(req.params.token);
+  const t = await tokenUser(req.params.token);
   if (!t) {
     flash(res, 'error', 'Ce lien est invalide ou a expiré.');
     return void res.redirect('/mot-de-passe-oublie');
@@ -237,10 +237,10 @@ r.post('/mot-de-passe/:token', async (req, res) => {
   const pw = f.raw('password');
   const err = pw !== f.raw('confirm') ? 'Les deux mots de passe ne correspondent pas.' : passwordPolicyError(pw, [t.email.split('@')[0], ...t.name.split(' ')]);
   if (err) return void res.status(400).send(resetForm(req, res, req.params.token, t, err));
-  run('UPDATE users SET password_hash = ?, password_changed_at = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', await hashPassword(pw), sqlNow(), t.user_id);
-  run('UPDATE user_tokens SET used_at = ? WHERE id = ?', sqlNow(), t.token_id);
-  revokeUserSessions(t.user_id);
-  audit(null, t.purpose === 'invite' ? 'auth.invite_accepted' : 'auth.password_reset', 'user', t.user_id);
+  await run('UPDATE users SET password_hash = ?, password_changed_at = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', await hashPassword(pw), sqlNow(), t.user_id);
+  await run('UPDATE user_tokens SET used_at = ? WHERE id = ?', sqlNow(), t.token_id);
+  await revokeUserSessions(t.user_id);
+  await audit(null, t.purpose === 'invite' ? 'auth.invite_accepted' : 'auth.password_reset', 'user', t.user_id);
   flash(res, 'success', 'Mot de passe enregistré. Vous pouvez vous connecter.');
   res.redirect('/connexion');
 });
@@ -250,7 +250,7 @@ r.post('/mot-de-passe/:token', async (req, res) => {
 // ---------------------------------------------------------------------------
 async function securityPage(req: Request, res: Response): Promise<string> {
   const user = req.user!;
-  const sessions = all<{ id: string; ip: string; user_agent: string; created_at: string; last_seen_at: string }>(
+  const sessions = await all<{ id: string; ip: string; user_agent: string; created_at: string; last_seen_at: string }>(
     'SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? AND mfa_pending = 0 ORDER BY last_seen_at DESC',
     user.id,
   );
@@ -302,8 +302,8 @@ r.get('/compte/securite', requireLogin, async (req, res) => {
 r.post('/compte/mot-de-passe', requireLogin, async (req, res) => {
   const user = req.user!;
   const f = new Form(req.body);
-  const row = get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', user.id);
-  if (rateLimited(`pwchange:${user.id}`, 5, 15 * 60_000) || !(await verifyPassword(f.raw('current'), row?.password_hash))) {
+  const row = await get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', user.id);
+  if (await rateLimited(`pwchange:${user.id}`, 5, 15 * 60_000) || !(await verifyPassword(f.raw('current'), row?.password_hash))) {
     flash(res, 'error', 'Mot de passe actuel incorrect.');
     return void res.redirect('/compte/securite');
   }
@@ -313,14 +313,14 @@ r.post('/compte/mot-de-passe', requireLogin, async (req, res) => {
     flash(res, 'error', err);
     return void res.redirect('/compte/securite');
   }
-  run('UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?', await hashPassword(pw), sqlNow(), user.id);
-  revokeUserSessions(user.id, req.sessionId);
-  audit(req, 'auth.password_changed', 'user', user.id);
+  await run('UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?', await hashPassword(pw), sqlNow(), user.id);
+  await revokeUserSessions(user.id, req.sessionId);
+  await audit(req, 'auth.password_changed', 'user', user.id);
   flash(res, 'success', 'Mot de passe modifié. Vos autres sessions ont été déconnectées.');
   res.redirect('/compte/securite');
 });
 
-r.post('/compte/2fa/activer', requireLogin, (req, res) => {
+r.post('/compte/2fa/activer', requireLogin, async (req, res) => {
   const user = req.user!;
   const f = new Form(req.body);
   const secret = f.raw('secret');
@@ -330,33 +330,33 @@ r.post('/compte/2fa/activer', requireLogin, (req, res) => {
     flash(res, 'error', "Code invalide : vérifiez l'heure de votre téléphone et réessayez.");
     return void res.redirect('/compte/securite');
   }
-  run('UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ?', encrypt(secret), step, user.id);
-  revokeUserSessions(user.id, req.sessionId);
-  audit(req, 'auth.mfa_enabled', 'user', user.id);
+  await run('UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ?', encrypt(secret), step, user.id);
+  await revokeUserSessions(user.id, req.sessionId);
+  await audit(req, 'auth.mfa_enabled', 'user', user.id);
   flash(res, 'success', 'Double authentification activée.');
   res.redirect('/compte/securite');
 });
 
-r.post('/compte/2fa/desactiver', requireLogin, (req, res) => {
+r.post('/compte/2fa/desactiver', requireLogin, async (req, res) => {
   const user = req.user!;
   const f = new Form(req.body);
   if (setting('enforce_staff_2fa') === '1' && isStaff(user)) {
     flash(res, 'error', "La 2FA est obligatoire pour les gestionnaires de l'association.");
     return void res.redirect('/compte/securite');
   }
-  if (rateLimited(`mfa-off:${user.id}`, 5, 15 * 60_000) || verifyTotp(decrypt(user.totp_secret_enc), f.raw('code'), user.totp_last_step) === null) {
+  if (await rateLimited(`mfa-off:${user.id}`, 5, 15 * 60_000) || verifyTotp(decrypt(user.totp_secret_enc), f.raw('code'), user.totp_last_step) === null) {
     flash(res, 'error', 'Code invalide.');
     return void res.redirect('/compte/securite');
   }
-  run('UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = 0 WHERE id = ?', user.id);
-  audit(req, 'auth.mfa_disabled', 'user', user.id);
+  await run('UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = 0 WHERE id = ?', user.id);
+  await audit(req, 'auth.mfa_disabled', 'user', user.id);
   flash(res, 'success', 'Double authentification désactivée.');
   res.redirect('/compte/securite');
 });
 
-r.post('/compte/sessions/revoquer', requireLogin, (req, res) => {
-  revokeUserSessions(req.user!.id, req.sessionId);
-  audit(req, 'auth.sessions_revoked', 'user', req.user!.id);
+r.post('/compte/sessions/revoquer', requireLogin, async (req, res) => {
+  await revokeUserSessions(req.user!.id, req.sessionId);
+  await audit(req, 'auth.sessions_revoked', 'user', req.user!.id);
   flash(res, 'success', 'Les autres sessions ont été déconnectées.');
   res.redirect('/compte/securite');
 });

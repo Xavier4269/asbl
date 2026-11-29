@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import QRCode from 'qrcode';
-import { unlinkSync } from 'node:fs';
+import { deleteFiles } from '../lib/storage.ts';
 import path from 'node:path';
 import { config } from '../config.ts';
 import { all, get, run, settings, tx } from '../db/index.ts';
@@ -47,7 +47,7 @@ function filters(req: Request) {
   const t = today();
   if (q) {
     const like = `%${q}%`;
-    where.push("(m.first_name LIKE ? OR m.last_name LIKE ? OR (m.first_name || ' ' || m.last_name) LIKE ? OR m.company LIKE ? OR m.email LIKE ? OR m.ref LIKE ? OR m.city LIKE ? OR m.postal_code LIKE ?)");
+    where.push("(m.first_name ILIKE ? OR m.last_name ILIKE ? OR (m.first_name || ' ' || m.last_name) ILIKE ? OR m.company ILIKE ? OR m.email ILIKE ? OR m.ref ILIKE ? OR m.city ILIKE ? OR m.postal_code ILIKE ?)");
     params.push(like, like, like, like, like, like, like, like);
   }
   if (['draft', 'active', 'resigned', 'excluded'].includes(status)) {
@@ -74,7 +74,7 @@ function filters(req: Request) {
   }
   if (rgpd) where.push('m.deletion_requested_at IS NOT NULL AND m.anonymized_at IS NULL');
   const order = {
-    name: "COALESCE(NULLIF(m.last_name,''), m.company) COLLATE NOCASE, m.first_name COLLATE NOCASE",
+    name: "lower(COALESCE(NULLIF(m.last_name,''), m.company)), lower(m.first_name)",
     ref: 'm.ref',
     end: 'm.subscription_end IS NULL, m.subscription_end',
     recent: 'm.created_at DESC',
@@ -89,13 +89,13 @@ function filters(req: Request) {
 
 const SELECT = 'SELECT m.*, t.label AS type_label, t.color AS type_color, t.subscription_required';
 
-r.get('/', requirePerm('members:read'), (req, res) => {
+r.get('/', requirePerm('members:read'), async (req, res) => {
   const f = filters(req);
   const page = pageParam(req);
-  const total = get<{ n: number }>(`SELECT COUNT(*) AS n ${f.sql}`, ...f.params)!.n;
-  const rows = all<Row>(`${SELECT} ${f.sql} ORDER BY ${f.order} LIMIT ? OFFSET ?`, ...f.params, PER_PAGE, (page - 1) * PER_PAGE);
-  const types = all<MemberType>('SELECT * FROM member_types ORDER BY label');
-  const tags = all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label');
+  const total = (await get<{ n: number }>(`SELECT COUNT(*) AS n ${f.sql}`, ...f.params))!.n;
+  const rows = await all<Row>(`${SELECT} ${f.sql} ORDER BY ${f.order} LIMIT ? OFFSET ?`, ...f.params, PER_PAGE, (page - 1) * PER_PAGE);
+  const types = await all<MemberType>('SELECT * FROM member_types ORDER BY label');
+  const tags = await all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label');
   const query = new URLSearchParams(req.query as Record<string, string>);
   query.delete('page');
   const qsStr = query.toString();
@@ -139,22 +139,25 @@ r.get('/', requirePerm('members:read'), (req, res) => {
 // ---------------------------------------------------------------------------
 // Export CSV / étiquettes / registre des membres
 // ---------------------------------------------------------------------------
-r.get('/export.csv', requirePerm('members:read'), (req, res) => {
+r.get('/export.csv', requirePerm('members:read'), async (req, res) => {
   const f = filters(req);
-  const rows = all<Row>(`${SELECT} ${f.sql} ORDER BY ${f.order}`, ...f.params);
-  const cfs = customFields();
-  audit(req, 'member.export_csv', 'member', null, { count: rows.length });
+  const rows = await all<Row>(`${SELECT} ${f.sql} ORDER BY ${f.order}`, ...f.params);
+  const cfs = await customFields();
+  const tagRows = await all<{ member_id: number; label: string }>('SELECT mt.member_id, t.label FROM member_tags mt JOIN tags t ON t.id = mt.tag_id ORDER BY t.label');
+  const tagsOf = new Map<number, string[]>();
+  for (const t of tagRows) tagsOf.set(t.member_id, [...(tagsOf.get(t.member_id) ?? []), t.label]);
+  await audit(req, 'member.export_csv', 'member', null, { count: rows.length });
   sendCsv(res, `adherents-${today()}.csv`,
     ['Référence', 'Type', 'Nature', 'Statut', 'Civilité', 'Prénom', 'Nom', 'Organisation', 'N° BCE', 'E-mail', 'Téléphone', 'GSM', 'Adresse', 'Code postal', 'Localité', 'Pays', 'Date de naissance', "Date d'adhésion", 'Fin de cotisation', 'Newsletter', 'Annuaire public', 'Catégories', ...cfs.map((c) => c.label)],
     rows.map((m) => {
       const custom = JSON.parse(m.custom_json || '{}') as Record<string, unknown>;
-      return [m.ref, m.type_label, m.nature, MEMBER_STATUS[m.status][0], m.civility, m.first_name, m.last_name, m.company, m.company_number, m.email, m.phone, m.mobile, m.address, m.postal_code, m.city, m.country, m.birth_date, m.joined_at, m.subscription_end, m.newsletter_consent ? 'oui' : 'non', m.public_profile ? 'oui' : 'non', memberTags(m.id).map((t) => t.label).join(', '), ...cfs.map((c) => (custom[c.key] === true ? 'oui' : custom[c.key] === false ? 'non' : custom[c.key] ?? ''))];
+      return [m.ref, m.type_label, m.nature, MEMBER_STATUS[m.status][0], m.civility, m.first_name, m.last_name, m.company, m.company_number, m.email, m.phone, m.mobile, m.address, m.postal_code, m.city, m.country, m.birth_date, m.joined_at, m.subscription_end, m.newsletter_consent ? 'oui' : 'non', m.public_profile ? 'oui' : 'non', (tagsOf.get(m.id) ?? []).join(', '), ...cfs.map((c) => (custom[c.key] === true ? 'oui' : custom[c.key] === false ? 'non' : custom[c.key] ?? ''))];
     }));
 });
 
-r.get('/etiquettes', requirePerm('members:read'), (req, res) => {
+r.get('/etiquettes', requirePerm('members:read'), async (req, res) => {
   const f = filters(req);
-  const rows = all<Row>(`${SELECT} ${f.sql} ${f.sql.includes(' WHERE ') ? 'AND' : 'WHERE'} m.address IS NOT NULL ORDER BY ${f.order}`, ...f.params);
+  const rows = await all<Row>(`${SELECT} ${f.sql} ${f.sql.includes(' WHERE ') ? 'AND' : 'WHERE'} m.address IS NOT NULL ORDER BY ${f.order}`, ...f.params);
   res.send(printPage('Étiquettes', html`<div class="labels">${rows.map((m) => html`<div class="label">
     <strong>${m.civility ? `${m.civility} ` : ''}${m.nature === 'morale' && m.company ? m.company : `${m.first_name ?? ''} ${m.last_name ?? ''}`}</strong>
     ${m.nature === 'morale' && (m.first_name || m.last_name) ? html`<span>À l'attention de ${m.first_name} ${m.last_name}</span>` : ''}
@@ -162,11 +165,11 @@ r.get('/etiquettes', requirePerm('members:read'), (req, res) => {
   </div>`)}</div>`));
 });
 
-r.get('/registre', requirePerm('members:read'), (req, res) => {
+r.get('/registre', requirePerm('members:read'), async (req, res) => {
   const s = settings();
-  const rows = all<Row>(`${SELECT} FROM members m JOIN member_types t ON t.id = m.type_id WHERE m.status <> 'draft' AND t.vote = 1 ORDER BY m.joined_at, m.id`);
+  const rows = await all<Row>(`${SELECT} FROM members m JOIN member_types t ON t.id = m.type_id WHERE m.status <> 'draft' AND t.vote = 1 ORDER BY m.joined_at, m.id`);
   if (req.query.format === 'csv') {
-    audit(req, 'member.register_export', 'member', null);
+    await audit(req, 'member.register_export', 'member', null);
     return void sendCsv(res, `registre-des-membres-${today()}.csv`,
       ['Référence', 'Nom / Dénomination', 'Prénom', 'Forme', 'Domicile / Siège', "Date d'admission", 'Date de sortie', 'Motif'],
       rows.map((m) => [m.ref, m.nature === 'morale' ? m.company : m.last_name, m.nature === 'morale' ? '' : m.first_name, m.nature === 'morale' ? 'Personne morale' : 'Personne physique',
@@ -227,8 +230,8 @@ const parseDateCell = (v: string): string | null => {
   return null;
 };
 
-function importPage(req: Request, res: Response, report?: SafeHtml): string {
-  const types = activeTypes();
+async function importPage(req: Request, res: Response, report?: SafeHtml): Promise<string> {
+  const types = await activeTypes();
   return appPage(req, res, 'Importer des adhérents', html`
     ${pageHeader('Importer des adhérents', { crumbs: [['Adhérents', '/adherents']], subtitle: 'Fichier CSV (séparateur ; ou ,) exporté depuis Excel, un ancien logiciel ou Dolibarr.' })}
     ${report ?? ''}
@@ -247,13 +250,13 @@ function importPage(req: Request, res: Response, report?: SafeHtml): string {
     </div>`);
 }
 
-r.get('/import', requirePerm('members:write'), (req, res) => void res.send(importPage(req, res)));
+r.get('/import', requirePerm('members:write'), async (req, res) => void res.send(await importPage(req, res)));
 
-r.post('/import', requirePerm('members:write'), upload.single('file'), csrfAfterUpload, (req, res) => {
+r.post('/import', requirePerm('members:write'), upload.single('file'), csrfAfterUpload, async (req, res) => {
   const f = new Form(req.body);
   const dry = f.bool('dry_run');
   const typeId = f.int('type_id', { required: true });
-  const defaultType = typeId ? getType(typeId) : undefined;
+  const defaultType = typeId ? await getType(typeId) : undefined;
   const status = f.oneOf('status', ['active', 'draft'] as const) ?? 'active';
   if (!req.file || !defaultType) {
     flash(res, 'error', 'Fichier ou type manquant.');
@@ -274,22 +277,28 @@ r.post('/import', requirePerm('members:write'), upload.single('file'), csrfAfter
     const i = headers.findIndex((h) => aliases.includes(h));
     if (i >= 0) col[key] = i;
   }
-  const types = all<MemberType>('SELECT * FROM member_types');
+  const types = await all<MemberType>('SELECT * FROM member_types');
   const errors: string[] = [];
   let created = 0, skipped = 0;
   const seen = new Set<string>();
 
-  const work = () => {
-    rows.slice(1).forEach((row, idx) => {
+  const work = async () => {
+    for (const [idx, row] of rows.slice(1).entries()) {
       const line = idx + 2;
       const v = (k: string) => (col[k] !== undefined ? (row[col[k]] ?? '').trim().slice(0, 200) : '');
       const fn = v('first_name'), ln = v('last_name'), company = v('company');
-      if (!ln && !company) return void errors.push(`Ligne ${line} : nom ou organisation manquant.`);
+      if (!ln && !company) {
+        errors.push(`Ligne ${line} : nom ou organisation manquant.`);
+        continue;
+      }
       const email = v('email').toLowerCase();
-      if (email && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) return void errors.push(`Ligne ${line} : e-mail invalide (${email}).`);
-      if (email && (seen.has(email) || get('SELECT 1 FROM members WHERE email = ? AND anonymized_at IS NULL', email))) {
+      if (email && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) {
+        errors.push(`Ligne ${line} : e-mail invalide (${email}).`);
+        continue;
+      }
+      if (email && (seen.has(email) || await get('SELECT 1 FROM members WHERE email = ? AND anonymized_at IS NULL', email))) {
         skipped++;
-        return;
+        continue;
       }
       if (email) seen.add(email);
       const typeLabel = v('type');
@@ -299,87 +308,87 @@ r.post('/import', requirePerm('members:write'), upload.single('file'), csrfAfter
       const end = v('subscription_end') ? parseDateCell(v('subscription_end')) : null;
       const country = v('country').toUpperCase();
       if (!dry) {
-        const id = createMember({
+        const id = await createMember({
           type_id: type.id, nature: !ln && company ? 'morale' : 'physique', first_name: fn || null, last_name: ln || null, company: company || null,
           email: email || null, phone: v('phone') || null, mobile: v('mobile') || null, address: v('address') || null, postal_code: v('postal_code') || null,
           city: v('city') || null, country: country in COUNTRIES ? country : 'BE', birth_date: birth, joined_at: joined ?? today(), status,
           newsletter_consent: /^(1|oui|yes|true|x)$/i.test(v('newsletter')) ? 1 : 0,
         }, 'import');
-        if (end) run('UPDATE members SET subscription_end = ? WHERE id = ?', end, id);
+        if (end) await run('UPDATE members SET subscription_end = ? WHERE id = ?', end, id);
       }
       created++;
-    });
+    }
   };
-  if (dry) work();
-  else tx(work);
+  if (dry) await work();
+  else await tx(work);
 
-  if (!dry) audit(req, 'member.import', 'member', null, { created, skipped, errors: errors.length });
+  if (!dry) await audit(req, 'member.import', 'member', null, { created, skipped, errors: errors.length });
   const report = card(dry ? 'Résultat de la simulation' : 'Import terminé', html`
     <p><strong>${num(created)}</strong> fiche(s) ${dry ? 'seraient créées' : 'créées'} · <strong>${num(skipped)}</strong> doublon(s) ignoré(s) · <strong>${num(errors.length)}</strong> erreur(s).</p>
     <p class="muted small">Colonnes détectées : ${Object.keys(col).join(', ') || 'aucune'}</p>
     ${errors.length ? html`<ul class="errors">${errors.slice(0, 50).map((e) => html`<li>${e}</li>`)}</ul>` : ''}
     ${dry ? html`<p class="muted">Décochez « Simulation » pour importer réellement.</p>` : html`<a class="btn btn-secondary" href="/adherents?sort=recent">Voir les fiches</a>`}`);
-  res.send(importPage(req, res, report));
+  res.send(await importPage(req, res, report));
 });
 
 // ---------------------------------------------------------------------------
 // Création / modification
 // ---------------------------------------------------------------------------
-function formPage(req: Request, res: Response, m: Partial<Member> & { national_id?: string; iban?: string }, errors: Record<string, string>, tagIds: number[]): string {
+async function formPage(req: Request, res: Response, m: Partial<Member> & { national_id?: string; iban?: string }, errors: Record<string, string>, tagIds: number[]): Promise<string> {
   const editing = !!m.id;
   return appPage(req, res, editing ? 'Modifier la fiche' : 'Nouvel adhérent', html`
     ${pageHeader(editing ? `Modifier ${memberName(m as Member)}` : 'Nouvel adhérent', { crumbs: editing ? [['Adhérents', '/adherents'], [m.ref!, `/adherents/${m.id}`]] : [['Adhérents', '/adherents']] })}
     ${Object.keys(errors).length ? html`<div class="flash flash-error"><span>Veuillez corriger les champs signalés.</span></div>` : ''}
     <form method="post" class="card card-body stack" novalidate>${csrf(req)}
-      ${memberFields({ mode: 'admin', m, types: all<MemberType>('SELECT * FROM member_types WHERE active = 1 OR id = ? ORDER BY label', m.type_id ?? 0), errors, fields: customFields(), tagIds })}
+      ${await memberFields({ mode: 'admin', m, types: await all<MemberType>('SELECT * FROM member_types WHERE active = 1 OR id = ? ORDER BY label', m.type_id ?? 0), errors, fields: await customFields(), tagIds })}
       ${!editing ? html`<fieldset class="form-section"><legend>Validation</legend>${select('status', [['active', 'Valider immédiatement'], ['draft', 'Laisser « à valider »']], 'active')}</fieldset>` : ''}
       <div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer</button><a class="btn btn-ghost" href="${editing ? `/adherents/${m.id}` : '/adherents'}">Annuler</a></div>
     </form>`);
 }
 
-r.get('/nouveau', requirePerm('members:write'), (req, res) => {
-  res.send(formPage(req, res, { country: 'BE', nature: 'physique', type_id: toInt(req.query.type) || undefined }, {}, []));
+r.get('/nouveau', requirePerm('members:write'), async (req, res) => {
+  res.send(await formPage(req, res, { country: 'BE', nature: 'physique', type_id: toInt(req.query.type) || undefined }, {}, []));
 });
 
-r.post('/nouveau', requirePerm('members:write'), (req, res) => {
+r.post('/nouveau', requirePerm('members:write'), async (req, res) => {
   const f = new Form(req.body);
-  const types = all<MemberType>('SELECT * FROM member_types WHERE active = 1');
-  const data = parseMember(f, 'admin', types, customFields());
+  const types = await all<MemberType>('SELECT * FROM member_types WHERE active = 1');
+  const data = await parseMember(f, 'admin', types, await customFields());
   const status = f.oneOf('status', ['active', 'draft'] as const) ?? 'active';
   const tagIds = f.list('tags').map(Number).filter(Number.isInteger);
-  if (data.email && get('SELECT 1 FROM members WHERE email = ? AND anonymized_at IS NULL', data.email)) f.error('email', 'Un adhérent utilise déjà cette adresse.');
-  if (!f.ok) return void res.status(400).send(formPage(req, res, data, f.errors, tagIds));
-  const id = createMember({ ...data, status, gdpr_consent_at: null } as Member & { type_id: number });
-  setMemberTags(id, tagIds);
-  audit(req, 'member.created', 'member', id);
+  if (data.email && await get('SELECT 1 FROM members WHERE email = ? AND anonymized_at IS NULL', data.email)) f.error('email', 'Un adhérent utilise déjà cette adresse.');
+  if (!f.ok) return void res.status(400).send(await formPage(req, res, data, f.errors, tagIds));
+  const id = await createMember({ ...data, status, gdpr_consent_at: null } as Member & { type_id: number });
+  await setMemberTags(id, tagIds);
+  await audit(req, 'member.created', 'member', id);
   flash(res, 'success', 'Fiche adhérent créée.');
   res.redirect(`/adherents/${id}`);
 });
 
-const loadMember = (req: Request): Member => {
+const loadMember = async (req: Request): Promise<Member> => {
   const id = Number(req.params.id);
-  const m = Number.isInteger(id) ? getMember(id) : undefined;
+  const m = Number.isInteger(id) ? await getMember(id) : undefined;
   if (!m) throw new NotFoundError('Adhérent');
   return m;
 };
 
-r.get('/:id/modifier', requirePerm('members:write'), (req, res) => {
-  const m = loadMember(req);
+r.get('/:id/modifier', requirePerm('members:write'), async (req, res) => {
+  const m = await loadMember(req);
   const nid = decrypt(m.national_id_enc), iban = decrypt(m.iban_enc);
-  res.send(formPage(req, res, { ...m, national_id: nid ? mask(nid, 2) : '', iban: iban ? mask(formatIban(iban)) : '' }, {}, memberTags(m.id).map((t) => t.id)));
+  res.send(await formPage(req, res, { ...m, national_id: nid ? mask(nid, 2) : '', iban: iban ? mask(formatIban(iban)) : '' }, {}, (await memberTags(m.id)).map((t) => t.id)));
 });
 
-r.post('/:id/modifier', requirePerm('members:write'), (req, res) => {
-  const m = loadMember(req);
+r.post('/:id/modifier', requirePerm('members:write'), async (req, res) => {
+  const m = await loadMember(req);
   const f = new Form(req.body);
-  const types = all<MemberType>('SELECT * FROM member_types WHERE active = 1 OR id = ?', m.type_id);
-  const data = parseMember(f, 'admin', types, customFields(), m);
+  const types = await all<MemberType>('SELECT * FROM member_types WHERE active = 1 OR id = ?', m.type_id);
+  const data = await parseMember(f, 'admin', types, await customFields(), m);
   const tagIds = f.list('tags').map(Number).filter(Number.isInteger);
-  if (data.email && get('SELECT 1 FROM members WHERE email = ? AND id <> ? AND anonymized_at IS NULL', data.email, m.id)) f.error('email', 'Un autre adhérent utilise déjà cette adresse.');
-  if (!f.ok) return void res.status(400).send(formPage(req, res, { ...m, ...data }, f.errors, tagIds));
+  if (data.email && await get('SELECT 1 FROM members WHERE email = ? AND id <> ? AND anonymized_at IS NULL', data.email, m.id)) f.error('email', 'Un autre adhérent utilise déjà cette adresse.');
+  if (!f.ok) return void res.status(400).send(await formPage(req, res, { ...m, ...data }, f.errors, tagIds));
   const merged = { ...m, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)) } as Member;
   const changed = Object.keys(data).filter((k) => (data as Record<string, unknown>)[k] !== undefined && (m as unknown as Record<string, unknown>)[k] !== (data as Record<string, unknown>)[k]);
-  run(
+  await run(
     `UPDATE members SET type_id = ?, nature = ?, civility = ?, first_name = ?, last_name = ?, company = ?, company_number = ?, email = ?, phone = ?, mobile = ?,
       address = ?, postal_code = ?, city = ?, country = ?, birth_date = ?, national_id_enc = ?, iban_enc = ?, public_profile = ?, newsletter_consent = ?,
       note_private = ?, note_public = ?, custom_json = ?, updated_at = ? WHERE id = ?`,
@@ -387,9 +396,9 @@ r.post('/:id/modifier', requirePerm('members:write'), (req, res) => {
     merged.address, merged.postal_code, merged.city, merged.country, merged.birth_date, merged.national_id_enc, merged.iban_enc, merged.public_profile, merged.newsletter_consent,
     merged.note_private, merged.note_public, merged.custom_json, sqlNow(), m.id,
   );
-  if (merged.email !== m.email) run("UPDATE users SET email = ? WHERE member_id = ? AND role = 'membre'", merged.email, m.id);
-  setMemberTags(m.id, tagIds);
-  audit(req, 'member.updated', 'member', m.id, { fields: changed.map((k) => k.replace(/_enc$/, '')) });
+  if (merged.email !== m.email) await run("UPDATE users SET email = ? WHERE member_id = ? AND role = 'membre'", merged.email, m.id);
+  await setMemberTags(m.id, tagIds);
+  await audit(req, 'member.updated', 'member', m.id, { fields: changed.map((k) => k.replace(/_enc$/, '')) });
   flash(res, 'success', 'Fiche mise à jour.');
   res.redirect(`/adherents/${m.id}`);
 });
@@ -397,24 +406,24 @@ r.post('/:id/modifier', requirePerm('members:write'), (req, res) => {
 // ---------------------------------------------------------------------------
 // Fiche adhérent
 // ---------------------------------------------------------------------------
-r.get('/:id', requirePerm('members:read'), (req, res) => {
-  const m = loadMember(req);
-  const t = getType(m.type_id)!;
+r.get('/:id', requirePerm('members:read'), async (req, res) => {
+  const m = await loadMember(req);
+  const t = (await getType(m.type_id))!;
   const st = subscriptionState(m, t.subscription_required);
   const reveal = req.query.reveler === '1' && can(req.user, 'members:sensitive');
-  if (reveal) audit(req, 'member.sensitive_revealed', 'member', m.id);
+  if (reveal) await audit(req, 'member.sensitive_revealed', 'member', m.id);
   const nid = decrypt(m.national_id_enc), iban = decrypt(m.iban_enc);
-  const tags = memberTags(m.id);
-  const subs = all<{ id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; type_label: string | null; method: string | null; note: string | null }>(
+  const tags = await memberTags(m.id);
+  const subs = await all<{ id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; type_label: string | null; method: string | null; note: string | null }>(
     `SELECT s.*, t.label AS type_label, p.method FROM subscriptions s LEFT JOIN member_types t ON t.id = s.type_id LEFT JOIN payments p ON p.id = s.payment_id
      WHERE s.member_id = ? ORDER BY s.date_start DESC`, m.id);
-  const payments = all<{ id: number; date: string; amount_cents: number; label: string; method: string; category: string }>('SELECT * FROM payments WHERE member_id = ? ORDER BY date DESC LIMIT 30', m.id);
-  const requests = all<{ token: string; description: string; amount_cents: number; structured_ref: string; created_at: string }>("SELECT * FROM payment_requests WHERE member_id = ? AND status = 'open' ORDER BY id DESC", m.id);
-  const emails = all<{ subject: string; status: string; kind: string; created_at: string }>('SELECT subject, status, kind, created_at FROM email_outbox WHERE member_id = ? ORDER BY id DESC LIMIT 15', m.id);
-  const history = all<{ at: string; user_label: string; action: string; details: string | null }>("SELECT at, user_label, action, details FROM audit_log WHERE entity = 'member' AND entity_id = ? ORDER BY id DESC LIMIT 20", m.id);
-  const user = get<{ id: number; active: number; last_login_at: string | null; password_hash: string | null }>('SELECT id, active, last_login_at, password_hash FROM users WHERE member_id = ?', m.id);
+  const payments = await all<{ id: number; date: string; amount_cents: number; label: string; method: string; category: string }>('SELECT * FROM payments WHERE member_id = ? ORDER BY date DESC LIMIT 30', m.id);
+  const requests = await all<{ token: string; description: string; amount_cents: number; structured_ref: string; created_at: string }>("SELECT * FROM payment_requests WHERE member_id = ? AND status = 'open' ORDER BY id DESC", m.id);
+  const emails = await all<{ subject: string; status: string; kind: string; created_at: string }>('SELECT subject, status, kind, created_at FROM email_outbox WHERE member_id = ? ORDER BY id DESC LIMIT 15', m.id);
+  const history = await all<{ at: string; user_label: string; action: string; details: string | null }>("SELECT at, user_label, action, details FROM audit_log WHERE entity = 'member' AND entity_id = ? ORDER BY id DESC LIMIT 20", m.id);
+  const user = await get<{ id: number; active: number; last_login_at: string | null; password_hash: string | null }>('SELECT id, active, last_login_at, password_hash FROM users WHERE member_id = ?', m.id);
   const custom = JSON.parse(m.custom_json || '{}') as Record<string, unknown>;
-  const cfs = customFields();
+  const cfs = await customFields();
   const w = can(req.user, 'members:write');
 
   const kv = (label: string, value: unknown) => html`<dt>${label}</dt><dd>${value === null || value === undefined || value === '' ? html`<span class="muted">—</span>` : value}</dd>`;
@@ -462,7 +471,7 @@ r.get('/:id', requirePerm('members:read'), (req, res) => {
 
         ${payments.length ? card('Paiements', html`<table class="table"><tbody>${payments.map((p) => html`<tr><td>${fmtDate(p.date)}</td><td>${p.label}</td><td>${PAYMENT_METHODS[p.method]}</td><td class="right">${eur(p.amount_cents)}</td></tr>`)}</tbody></table>`, { flush: true }) : ''}
 
-        ${documentsCard(req, 'member', m.id, `/adherents/${m.id}/documents`)}
+        ${await documentsCard(req, 'member', m.id, `/adherents/${m.id}/documents`)}
       </div>
 
       <div class="stack">
@@ -491,73 +500,73 @@ r.get('/:id', requirePerm('members:read'), (req, res) => {
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
-r.post('/:id/statut', requirePerm('members:write'), (req, res) => {
-  const m = loadMember(req);
+r.post('/:id/statut', requirePerm('members:write'), async (req, res) => {
+  const m = await loadMember(req);
   const f = new Form(req.body);
   const status = f.oneOf('status', ['active', 'resigned', 'excluded', 'draft'] as const);
   if (!status || m.anonymized_at) return void res.redirect(`/adherents/${m.id}`);
-  setMemberStatus(m.id, status);
-  audit(req, `member.status_${status}`, 'member', m.id, { from: m.status });
+  await setMemberStatus(m.id, status);
+  await audit(req, `member.status_${status}`, 'member', m.id, { from: m.status });
   if (status === 'active' && m.status === 'draft' && m.email) {
     const s = settings();
-    queueEmail({
+    await queueEmail({
       to: m.email,
       subject: `Bienvenue à ${s.org_name} !`,
       text: `Bonjour ${m.first_name || memberName(m)},\n\nVotre adhésion (${m.ref}) a été validée. Bienvenue parmi nous !\n\nVotre espace membre : ${config.baseUrl}/espace/acces`,
       kind: 'system', memberId: m.id,
     });
   }
-  if (status !== 'active' && status !== 'draft') run("UPDATE users SET active = 0 WHERE member_id = ? AND role = 'membre'", m.id);
-  else run("UPDATE users SET active = 1 WHERE member_id = ? AND role = 'membre'", m.id);
+  if (status !== 'active' && status !== 'draft') await run("UPDATE users SET active = 0 WHERE member_id = ? AND role = 'membre'", m.id);
+  else await run("UPDATE users SET active = 1 WHERE member_id = ? AND role = 'membre'", m.id);
   flash(res, 'success', { active: 'Adhésion validée.', resigned: 'Adhésion résiliée.', excluded: 'Membre exclu.', draft: 'Statut mis à jour.' }[status]);
   res.redirect(`/adherents/${m.id}`);
 });
 
-r.post('/:id/inviter', requirePerm('members:write'), (req, res) => {
-  const m = loadMember(req);
+r.post('/:id/inviter', requirePerm('members:write'), async (req, res) => {
+  const m = await loadMember(req);
   if (!m.email || m.anonymized_at) return void res.redirect(`/adherents/${m.id}`);
-  let user = get<{ id: number; role: string; member_id: number | null }>('SELECT id, role, member_id FROM users WHERE member_id = ? OR email = ?', m.id, m.email);
+  let user = await get<{ id: number; role: string; member_id: number | null }>('SELECT id, role, member_id FROM users WHERE member_id = ? OR email = ?', m.id, m.email);
   if (user && user.member_id !== m.id) {
     flash(res, 'error', 'Cette adresse est déjà utilisée par un compte gestionnaire.');
     return void res.redirect(`/adherents/${m.id}`);
   }
-  if (!user) user = { id: run("INSERT INTO users (email, name, role, member_id) VALUES (?, ?, 'membre', ?)", m.email, memberName(m), m.id).id, role: 'membre', member_id: m.id };
-  const link = issueUserToken(user.id, 'invite');
-  queueEmail({
+  if (!user) user = { id: (await run("INSERT INTO users (email, name, role, member_id) VALUES (?, ?, 'membre', ?)", m.email, memberName(m), m.id)).id, role: 'membre', member_id: m.id };
+  const link = await issueUserToken(user.id, 'invite');
+  await queueEmail({
     to: m.email,
     subject: `Votre espace membre — ${settings().org_name}`,
     text: `Bonjour ${m.first_name || memberName(m)},\n\nVous êtes invité(e) à activer votre espace membre : vous pourrez y consulter vos cotisations, mettre à jour vos coordonnées et renouveler votre adhésion en ligne.\n\nChoisissez votre mot de passe (lien valable 7 jours) :\n${link}`,
     kind: 'security', memberId: m.id,
   });
-  audit(req, 'member.portal_invited', 'member', m.id);
+  await audit(req, 'member.portal_invited', 'member', m.id);
   flash(res, 'success', 'Invitation envoyée.');
   res.redirect(`/adherents/${m.id}`);
 });
 
-r.post('/:id/demande-paiement', requirePerm('members:write'), (req, res) => {
-  const m = loadMember(req);
-  const pr = renewalRequest(m.id);
+r.post('/:id/demande-paiement', requirePerm('members:write'), async (req, res) => {
+  const m = await loadMember(req);
+  const pr = await renewalRequest(m.id);
   if (!pr || !m.email) {
     flash(res, 'error', 'Aucune cotisation payante à demander pour ce type.');
     return void res.redirect(`/adherents/${m.id}`);
   }
   const s = settings();
-  queueEmail({
+  await queueEmail({
     to: m.email,
     subject: `Votre cotisation ${s.org_name}`,
     text: `Bonjour ${m.first_name || memberName(m)},\n\n${pr.description}\nMontant : ${eur(pr.amount_cents)}\n\nPayer en ligne : ${paymentLink(pr.token)}\n\nOu par virement sur ${s.org_iban ? formatIban(s.org_iban) : 'le compte de l’association'} avec la communication structurée ${pr.structured_ref}`,
     kind: 'reminder', memberId: m.id,
   });
-  audit(req, 'member.payment_link_sent', 'member', m.id, { request: pr.id });
+  await audit(req, 'member.payment_link_sent', 'member', m.id, { request: pr.id });
   flash(res, 'success', 'Lien de paiement envoyé par e-mail.');
   res.redirect(`/adherents/${m.id}`);
 });
 
 /** Carte de membre imprimable (format carte bancaire) avec QR code de vérification. */
 export async function memberCard(memberId: number): Promise<string> {
-  const m = getMember(memberId);
+  const m = await getMember(memberId);
   if (!m) throw new NotFoundError('Adhérent');
-  const t = getType(m.type_id)!;
+  const t = (await getType(m.type_id))!;
   const s = settings();
   const qr = await QRCode.toString(`${config.baseUrl}/verifier/${m.card_token}`, { type: 'svg', margin: 0, width: 90, errorCorrectionLevel: 'M' });
   return printPage('Carte de membre', html`<div class="cards-sheet"><div class="member-card" style="--accent:${safeColor(s.org_color)}">
@@ -573,65 +582,59 @@ export async function memberCard(memberId: number): Promise<string> {
 }
 
 r.get('/:id/carte', requirePerm('members:read'), async (req, res) => {
-  res.send(await memberCard(loadMember(req).id));
+  res.send(await memberCard((await loadMember(req)).id));
 });
 
 /** Export complet des données d'un membre (droit d'accès / portabilité). */
-export function memberExport(id: number): Record<string, unknown> {
-  const m = getMember(id)!;
+export async function memberExport(id: number): Promise<Record<string, unknown>> {
+  const m = (await getMember(id))!;
   const { card_token: _c, national_id_enc, iban_enc, ...rest } = m;
   return {
     exported_at: new Date().toISOString(),
     controller: settings().org_name,
-    member: { ...rest, national_id: decrypt(national_id_enc) || null, iban: decrypt(iban_enc) || null, custom_fields: JSON.parse(m.custom_json || '{}'), type: getType(m.type_id)?.label },
-    tags: memberTags(id).map((t) => t.label),
-    subscriptions: all('SELECT date_start, date_end, amount_cents, receipt_ref, created_at FROM subscriptions WHERE member_id = ?', id),
-    payments: all('SELECT date, amount_cents, method, label, reference FROM payments WHERE member_id = ?', id),
-    donations: all('SELECT ref, date, amount_cents, status, project FROM donations WHERE member_id = ?', id),
-    event_registrations: all('SELECT e.title, r.seats, r.status, r.amount_cents, r.created_at FROM event_registrations r JOIN events e ON e.id = r.event_id WHERE r.member_id = ?', id),
-    documents: all("SELECT original_name, mime, size, created_at FROM documents WHERE entity = 'member' AND entity_id = ?", id),
-    emails: all('SELECT subject, kind, status, created_at FROM email_outbox WHERE member_id = ?', id),
-    account: get('SELECT email, role, last_login_at, totp_enabled, created_at FROM users WHERE member_id = ?', id) ?? null,
+    member: { ...rest, national_id: decrypt(national_id_enc) || null, iban: decrypt(iban_enc) || null, custom_fields: JSON.parse(m.custom_json || '{}'), type: (await getType(m.type_id))?.label },
+    tags: (await memberTags(id)).map((t) => t.label),
+    subscriptions: await all('SELECT date_start, date_end, amount_cents, receipt_ref, created_at FROM subscriptions WHERE member_id = ?', id),
+    payments: await all('SELECT date, amount_cents, method, label, reference FROM payments WHERE member_id = ?', id),
+    donations: await all('SELECT ref, date, amount_cents, status, project FROM donations WHERE member_id = ?', id),
+    event_registrations: await all('SELECT e.title, r.seats, r.status, r.amount_cents, r.created_at FROM event_registrations r JOIN events e ON e.id = r.event_id WHERE r.member_id = ?', id),
+    documents: await all("SELECT original_name, mime, size, created_at FROM documents WHERE entity = 'member' AND entity_id = ?", id),
+    emails: await all('SELECT subject, kind, status, created_at FROM email_outbox WHERE member_id = ?', id),
+    account: await get('SELECT email, role, last_login_at, totp_enabled, created_at FROM users WHERE member_id = ?', id) ?? null,
   };
 }
 
-r.get('/:id/rgpd.json', requirePerm('members:sensitive'), (req, res) => {
-  const m = loadMember(req);
-  audit(req, 'gdpr.export', 'member', m.id);
+r.get('/:id/rgpd.json', requirePerm('members:sensitive'), async (req, res) => {
+  const m = await loadMember(req);
+  await audit(req, 'gdpr.export', 'member', m.id);
   res.setHeader('Content-Disposition', `attachment; filename="donnees-${m.ref}.json"`);
-  res.json(memberExport(m.id));
+  res.json(await memberExport(m.id));
 });
 
-r.post('/:id/anonymiser', requirePerm('members:sensitive'), (req, res) => {
-  const m = loadMember(req);
-  const docs = all<{ stored_name: string }>("SELECT stored_name FROM documents WHERE entity = 'member' AND entity_id = ?", m.id);
-  anonymizeMember(m.id);
-  run("DELETE FROM documents WHERE entity = 'member' AND entity_id = ?", m.id);
-  for (const d of docs) {
-    try {
-      unlinkSync(path.join(config.documentsDir, d.stored_name));
-    } catch {
-      /* déjà supprimé */
-    }
-  }
-  audit(req, 'gdpr.anonymized', 'member', m.id);
+r.post('/:id/anonymiser', requirePerm('members:sensitive'), async (req, res) => {
+  const m = await loadMember(req);
+  const docs = await all<{ stored_name: string }>("SELECT stored_name FROM documents WHERE entity = 'member' AND entity_id = ?", m.id);
+  await anonymizeMember(m.id);
+  await run("DELETE FROM documents WHERE entity = 'member' AND entity_id = ?", m.id);
+  await deleteFiles(docs.map((d) => d.stored_name)).catch((e) => console.error('Suppression des fichiers', e));
+  await audit(req, 'gdpr.anonymized', 'member', m.id);
   flash(res, 'success', 'Fiche anonymisée. Les écritures comptables ont été conservées.');
   res.redirect(`/adherents/${m.id}`);
 });
 
-r.post('/:id/supprimer', requirePerm('members:sensitive'), (req, res) => {
-  const m = loadMember(req);
-  const hasMoney = get('SELECT 1 FROM subscriptions WHERE member_id = ? UNION SELECT 1 FROM payments WHERE member_id = ?', m.id, m.id);
+r.post('/:id/supprimer', requirePerm('members:sensitive'), async (req, res) => {
+  const m = await loadMember(req);
+  const hasMoney = await get('SELECT 1 FROM subscriptions WHERE member_id = ? UNION SELECT 1 FROM payments WHERE member_id = ?', m.id, m.id);
   if (req.user!.role !== 'admin' || m.status !== 'draft' || hasMoney) {
     flash(res, 'error', 'Seules les demandes non validées et sans paiement peuvent être supprimées.');
     return void res.redirect(`/adherents/${m.id}`);
   }
-  tx(() => {
-    run('DELETE FROM payment_requests WHERE member_id = ?', m.id);
-    run('DELETE FROM users WHERE member_id = ?', m.id);
-    run('DELETE FROM members WHERE id = ?', m.id);
+  await tx(async () => {
+    await run('DELETE FROM payment_requests WHERE member_id = ?', m.id);
+    await run('DELETE FROM users WHERE member_id = ?', m.id);
+    await run('DELETE FROM members WHERE id = ?', m.id);
   });
-  audit(req, 'member.deleted', 'member', m.id, { ref: m.ref });
+  await audit(req, 'member.deleted', 'member', m.id, { ref: m.ref });
   flash(res, 'success', 'Demande supprimée.');
   res.redirect('/adherents');
 });

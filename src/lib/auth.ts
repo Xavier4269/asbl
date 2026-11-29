@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { config } from '../config.ts';
-import { get, run, setting } from '../db/index.ts';
+import { get, loadSettings, run, scalar, setContextUser, setting } from '../db/index.ts';
 import { sqlNow } from './format.ts';
 import { hmac, randomToken, safeEqual, sha256 } from './security.ts';
 
@@ -39,6 +39,7 @@ declare global {
       mfaPending?: boolean;
       csrfToken: string;
       clientIp: string;
+      navCounts?: { drafts: number; openPayments: number };
     }
   }
 }
@@ -110,10 +111,10 @@ export const clearCookie = (res: Response, name: string): void => {
 // ---------------------------------------------------------------------------
 // Sessions (jeton opaque aléatoire ; seule son empreinte SHA-256 est stockée)
 // ---------------------------------------------------------------------------
-export function createSession(req: Request, res: Response, userId: number, mfaPending: boolean): void {
+export async function createSession(req: Request, res: Response, userId: number, mfaPending: boolean): Promise<void> {
   const token = randomToken(32);
   const now = sqlNow();
-  run(
+  await run(
     `INSERT INTO sessions (id, user_id, csrf, mfa_pending, ip, user_agent, created_at, last_seen_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     sha256(token), userId, randomToken(24), mfaPending ? 1 : 0, req.clientIp,
@@ -122,47 +123,49 @@ export function createSession(req: Request, res: Response, userId: number, mfaPe
   setCookie(res, SESSION_COOKIE, token);
 }
 
-export function destroySession(req: Request, res: Response): void {
-  if (req.sessionId) run('DELETE FROM sessions WHERE id = ?', req.sessionId);
+export async function destroySession(req: Request, res: Response): Promise<void> {
+  if (req.sessionId) await run('DELETE FROM sessions WHERE id = ?', req.sessionId);
   clearCookie(res, SESSION_COOKIE);
 }
 
-export function completeMfa(req: Request): void {
+export async function completeMfa(req: Request): Promise<void> {
   // Nouveau jeton CSRF après élévation de privilège
-  if (req.sessionId) run('UPDATE sessions SET mfa_pending = 0, csrf = ? WHERE id = ?', randomToken(24), req.sessionId);
+  if (req.sessionId) await run('UPDATE sessions SET mfa_pending = 0, csrf = ? WHERE id = ?', randomToken(24), req.sessionId);
 }
 
-export const revokeUserSessions = (userId: number, exceptId?: string): void => {
-  run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', userId, exceptId ?? '');
+export const revokeUserSessions = async (userId: number, exceptId?: string): Promise<void> => {
+  await run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', userId, exceptId ?? '');
 };
 
 /** Middleware : charge la session, l'utilisateur et le jeton CSRF. */
-export function sessionMiddleware(req: Request, res: Response, next: NextFunction): void {
+export async function sessionMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
   req.clientIp = (req.ip || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  await loadSettings();
   const cookies = parseCookies(req);
   const token = cookies[SESSION_COOKIE];
 
   if (token && token.length < 100) {
     const id = sha256(token);
-    const s = get<SessionRow>('SELECT * FROM sessions WHERE id = ?', id);
+    const s = await get<SessionRow>('SELECT * FROM sessions WHERE id = ?', id);
     const now = sqlNow();
     const idleLimit = sqlNow(-config.sessionIdleMinutes * 60_000);
     if (s && s.expires_at > now && s.last_seen_at > idleLimit) {
-      const user = get<User>(
+      const user = await get<User>(
         'SELECT id, email, name, role, member_id, totp_enabled, totp_secret_enc, totp_last_step, active FROM users WHERE id = ?',
         s.user_id,
       );
       if (user && user.active) {
         req.user = user;
+        setContextUser(`${user.name} <${user.email}> #${user.id}`);
         req.sessionId = id;
         req.mfaPending = !!s.mfa_pending;
         req.csrfToken = s.csrf;
-        if (s.last_seen_at < sqlNow(-60_000)) run('UPDATE sessions SET last_seen_at = ? WHERE id = ?', now, id);
+        if (s.last_seen_at < sqlNow(-60_000)) await run('UPDATE sessions SET last_seen_at = ? WHERE id = ?', now, id);
       } else {
-        run('DELETE FROM sessions WHERE id = ?', id);
+        await run('DELETE FROM sessions WHERE id = ?', id);
       }
     } else if (s) {
-      run('DELETE FROM sessions WHERE id = ?', id);
+      await run('DELETE FROM sessions WHERE id = ?', id);
     }
     if (!req.user) clearCookie(res, SESSION_COOKIE);
   }
@@ -235,12 +238,17 @@ export function csrfAfterUpload(req: Request, res: Response, next: NextFunction)
 const ALLOWED_DURING_MFA = new Set(['/connexion/2fa', '/deconnexion']);
 const ALLOWED_WITHOUT_2FA = new Set(['/compte/securite', '/compte/2fa/activer', '/deconnexion']);
 
-export function requireStaff(req: Request, res: Response, next: NextFunction): void {
+export async function requireStaff(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!req.user) return void res.redirect(`/connexion?next=${encodeURIComponent(req.originalUrl)}`);
   if (req.mfaPending) return void res.redirect('/connexion/2fa');
   if (!isStaff(req.user)) return void res.redirect('/espace');
   if (setting('enforce_staff_2fa') === '1' && !req.user.totp_enabled && !ALLOWED_WITHOUT_2FA.has(req.path)) {
     return void res.redirect('/compte/securite?obligatoire=1');
+  }
+  if (req.method === 'GET') {
+    const c = await get<{ drafts: number; open: number }>(
+      "SELECT (SELECT COUNT(*) FROM members WHERE status = 'draft') AS drafts, (SELECT COUNT(*) FROM payment_requests WHERE status = 'open') AS open");
+    req.navCounts = { drafts: c?.drafts ?? 0, openPayments: c?.open ?? 0 };
   }
   next();
 }
@@ -308,8 +316,8 @@ export function readFlash(req: Request, res: Response): Flash | null {
 // ---------------------------------------------------------------------------
 // Journal d'audit
 // ---------------------------------------------------------------------------
-export function audit(req: Request | null, action: string, entity?: string, entityId?: number | null, details?: unknown): void {
-  run(
+export async function audit(req: Request | null, action: string, entity?: string, entityId?: number | null, details?: unknown): Promise<void> {
+  await run(
     'INSERT INTO audit_log (user_id, user_label, ip, action, entity, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)',
     req?.user?.id ?? null,
     req?.user ? `${req.user.name} <${req.user.email}>` : req ? 'Visiteur' : 'Système',
@@ -322,26 +330,12 @@ export function audit(req: Request | null, action: string, entity?: string, enti
 }
 
 // ---------------------------------------------------------------------------
-// Limitation de débit (mémoire, fenêtre fixe)
+// Limitation de débit (fenêtre fixe, stockée en base : partagée entre instances Vercel)
 // ---------------------------------------------------------------------------
-const buckets = new Map<string, { count: number; reset: number }>();
-
-export function rateLimited(key: string, max: number, windowMs: number): boolean {
-  const now = Date.now();
-  const b = buckets.get(key);
-  if (!b || b.reset < now) {
-    buckets.set(key, { count: 1, reset: now + windowMs });
-    return false;
-  }
-  b.count++;
-  return b.count > max;
+export async function rateLimited(key: string, max: number, windowMs: number): Promise<boolean> {
+  return Boolean(await scalar<boolean>('SELECT rate_hit(?, ?, ?)', key.slice(0, 300), max, windowMs));
 }
 
-export function resetRate(key: string): void {
-  buckets.delete(key);
+export async function resetRate(key: string): Promise<void> {
+  await run('DELETE FROM rate_limits WHERE key = ?', key.slice(0, 300));
 }
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, b] of buckets) if (b.reset < now) buckets.delete(k);
-}, 600_000).unref();

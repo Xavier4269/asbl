@@ -9,32 +9,32 @@ import { badge, barChart, btn, card, empty, pageHeader, stat } from '../views/ui
 
 const r = Router();
 
-r.get('/', (req, res) => {
+r.get('/', async (req, res) => {
   const t = today();
   const year = t.slice(0, 4);
   const showFinance = can(req.user, 'finance:read');
 
-  const active = scalar("SELECT COUNT(*) FROM members WHERE status = 'active'");
-  const pending = scalar("SELECT COUNT(*) FROM members WHERE status = 'draft'");
-  const upToDate = scalar(
+  const active = await scalar("SELECT COUNT(*) FROM members WHERE status = 'active'");
+  const pending = await scalar("SELECT COUNT(*) FROM members WHERE status = 'draft'");
+  const upToDate = await scalar(
     `SELECT COUNT(*) FROM members m JOIN member_types mt ON mt.id = m.type_id
      WHERE m.status = 'active' AND (mt.subscription_required = 0 OR m.subscription_end >= ?)`, t);
-  const newThisYear = scalar("SELECT COUNT(*) FROM members WHERE substr(joined_at,1,4) = ? AND status <> 'draft'", year);
-  const subsYear = scalar("SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE category = 'subscription' AND substr(date,1,4) = ?", year);
-  const donYear = scalar("SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE category = 'donation' AND substr(date,1,4) = ?", year);
-  const balance = scalar('SELECT COALESCE((SELECT SUM(opening_balance_cents) FROM bank_accounts WHERE active = 1),0) + COALESCE((SELECT SUM(amount_cents) FROM payments),0)');
-  const openRequests = scalar("SELECT COALESCE(SUM(amount_cents),0) FROM payment_requests WHERE status = 'open' AND expires_at > datetime('now')");
+  const newThisYear = await scalar("SELECT COUNT(*) FROM members WHERE substr(joined_at,1,4) = ? AND status <> 'draft'", year);
+  const subsYear = await scalar("SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE category = 'subscription' AND substr(date,1,4) = ?", year);
+  const donYear = await scalar("SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE category = 'donation' AND substr(date,1,4) = ?", year);
+  const balance = await scalar('SELECT COALESCE((SELECT SUM(opening_balance_cents) FROM bank_accounts WHERE active = 1),0) + COALESCE((SELECT SUM(amount_cents) FROM payments),0)');
+  const openRequests = await scalar("SELECT COALESCE(SUM(amount_cents),0) FROM payment_requests WHERE status = 'open' AND expires_at > now_text()");
 
-  const drafts = all<Member & { type_label: string }>(
+  const drafts = await all<Member & { type_label: string }>(
     "SELECT m.*, t.label AS type_label FROM members m JOIN member_types t ON t.id = m.type_id WHERE m.status = 'draft' ORDER BY m.created_at DESC LIMIT 6");
-  const expiring = all<Member & { type_label: string }>(
+  const expiring = await all<Member & { type_label: string }>(
     `SELECT m.*, t.label AS type_label FROM members m JOIN member_types t ON t.id = m.type_id
      WHERE m.status = 'active' AND t.subscription_required = 1 AND m.subscription_end BETWEEN ? AND ? ORDER BY m.subscription_end LIMIT 8`,
     addDays(t, -60), addDays(t, 30));
-  const events = all<{ id: number; title: string; starts_at: string; capacity: number | null; seats: number }>(
+  const events = await all<{ id: number; title: string; starts_at: string; capacity: number | null; seats: number }>(
     `SELECT e.id, e.title, e.starts_at, e.capacity, COALESCE((SELECT SUM(seats) FROM event_registrations r WHERE r.event_id = e.id AND r.status <> 'cancelled'),0) AS seats
      FROM events e WHERE e.status IN ('published','draft') AND substr(e.starts_at,1,10) >= ? ORDER BY e.starts_at LIMIT 5`, t);
-  const deletionRequests = scalar('SELECT COUNT(*) FROM members WHERE deletion_requested_at IS NOT NULL AND anonymized_at IS NULL');
+  const deletionRequests = await scalar('SELECT COUNT(*) FROM members WHERE deletion_requested_at IS NOT NULL AND anonymized_at IS NULL');
 
   // Encaissements des 12 derniers mois
   const months: string[] = [];
@@ -44,15 +44,15 @@ r.get('/', (req, res) => {
     d.setMonth(d.getMonth() - i);
     months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
   }
-  const income = new Map(all<{ ym: string; total: number }>(
+  const income = new Map((await all<{ ym: string; total: number }>(
     "SELECT substr(date,1,7) AS ym, SUM(amount_cents) AS total FROM payments WHERE amount_cents > 0 AND date >= ? GROUP BY ym", `${months[0]}-01`,
-  ).map((x) => [x.ym, x.total]));
-  const signups = new Map(all<{ ym: string; n: number }>(
+  )).map((x) => [x.ym, x.total]));
+  const signups = new Map((await all<{ ym: string; n: number }>(
     'SELECT substr(joined_at,1,7) AS ym, COUNT(*) AS n FROM members WHERE joined_at >= ? GROUP BY ym', `${months[0]}-01`,
-  ).map((x) => [x.ym, x.n]));
+  )).map((x) => [x.ym, x.n]));
 
   const activity = can(req.user, 'audit')
-    ? all<{ at: string; user_label: string; action: string; entity: string | null; entity_id: number | null }>('SELECT at, user_label, action, entity, entity_id FROM audit_log ORDER BY id DESC LIMIT 8')
+    ? await all<{ at: string; user_label: string; action: string; entity: string | null; entity_id: number | null }>('SELECT at, user_label, action, entity, entity_id FROM audit_log ORDER BY id DESC LIMIT 8')
     : [];
 
   const rate = active ? Math.round((upToDate / active) * 100) : 0;

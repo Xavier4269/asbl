@@ -7,11 +7,16 @@ const envFile = path.join(root, '.env');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 const env = process.env;
-const isProd = env.NODE_ENV === 'production';
+const onVercel = Boolean(env.VERCEL);
+const isProd = env.NODE_ENV === 'production' || env.VERCEL_ENV === 'production';
 
-const dataDir = path.resolve(root, env.DATA_DIR || './data');
+// Sur Vercel le disque est éphémère et en lecture seule (sauf /tmp) : rien n'y est stocké durablement.
+const dataDir = onVercel ? '/tmp/socius' : path.resolve(root, env.DATA_DIR || './data');
 mkdirSync(dataDir, { recursive: true });
 mkdirSync(path.join(dataDir, 'documents'), { recursive: true });
+
+const databaseUrl = env.DATABASE_URL || env.POSTGRES_URL || '';
+if (!databaseUrl) throw new Error('DATABASE_URL est obligatoire (chaîne de connexion Postgres Supabase, voir .env.example).');
 
 function loadSecret(): Buffer {
   const fromEnv = (env.SECRET_KEY || '').trim();
@@ -21,8 +26,8 @@ function loadSecret(): Buffer {
     }
     return Buffer.from(fromEnv, 'hex');
   }
-  if (isProd) {
-    throw new Error('SECRET_KEY est obligatoire en production (voir .env.example).');
+  if (isProd || onVercel) {
+    throw new Error('SECRET_KEY est obligatoire en production et sur Vercel (voir .env.example).');
   }
   const file = path.join(dataDir, '.secret');
   if (!existsSync(file)) {
@@ -32,7 +37,7 @@ function loadSecret(): Buffer {
 }
 
 const port = Number(env.PORT || 3000);
-const baseUrl = (env.BASE_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+const baseUrl = (env.BASE_URL || (env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : `http://localhost:${port}`)).replace(/\/+$/, '');
 
 if (isProd && !baseUrl.startsWith('https://')) {
   throw new Error('En production, BASE_URL doit être en https://');
@@ -45,13 +50,20 @@ export const config = {
   baseUrl,
   baseOrigin: new URL(baseUrl).origin,
   secureCookies: baseUrl.startsWith('https://'),
+  onVercel,
   dataDir,
-  dbFile: path.join(dataDir, 'socius.db'),
+  databaseUrl,
   documentsDir: path.join(dataDir, 'documents'),
+  supabase: {
+    url: (env.SUPABASE_URL || '').replace(/\/+$/, ''),
+    serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || '',
+    bucket: env.SUPABASE_BUCKET || 'documents',
+  },
+  cronSecret: env.CRON_SECRET || '',
   secretKey: loadSecret(),
   sessionIdleMinutes: Number(env.SESSION_IDLE_MINUTES || 30),
   sessionAbsoluteHours: 12,
-  trustProxy: env.TRUST_PROXY === '1',
+  trustProxy: env.TRUST_PROXY === '1' || onVercel,
   smtp: {
     host: env.SMTP_HOST || '',
     port: Number(env.SMTP_PORT || 587),
@@ -69,3 +81,4 @@ export const config = {
 
 export const stripeEnabled = () => Boolean(config.stripe.secretKey);
 export const smtpEnabled = () => Boolean(config.smtp.host);
+export const storageRemote = () => Boolean(config.supabase.url && config.supabase.serviceKey);

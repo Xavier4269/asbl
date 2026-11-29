@@ -55,20 +55,20 @@ r.get('/acces', (req, res) => {
     <p class="auth-links"><a href="/connexion">J'ai déjà un mot de passe</a></p>`));
 });
 
-r.post('/acces', (req, res) => {
+r.post('/acces', async (req, res) => {
   const f = new Form(req.body);
   const email = f.email('email');
-  if (email && !rateLimited(`access-ip:${req.clientIp}`, 5, 3600_000) && !rateLimited(`access:${email}`, 3, 3600_000)) {
-    const m = get<Member>("SELECT * FROM members WHERE email = ? AND status IN ('draft','active') AND anonymized_at IS NULL ORDER BY status = 'active' DESC, id LIMIT 1", email);
+  if (email && !await rateLimited(`access-ip:${req.clientIp}`, 5, 3600_000) && !await rateLimited(`access:${email}`, 3, 3600_000)) {
+    const m = await get<Member>("SELECT * FROM members WHERE email = ? AND status IN ('draft','active') AND anonymized_at IS NULL ORDER BY status = 'active' DESC, id LIMIT 1", email);
     if (m) {
-      let user = get<{ id: number; role: string }>('SELECT id, role FROM users WHERE member_id = ? OR email = ?', m.id, email);
+      let user = await get<{ id: number; role: string }>('SELECT id, role FROM users WHERE member_id = ? OR email = ?', m.id, email);
       if (!user) {
-        const id = run("INSERT INTO users (email, name, role, member_id) VALUES (?, ?, 'membre', ?)", email, memberName(m), m.id).id;
+        const id = (await run("INSERT INTO users (email, name, role, member_id) VALUES (?, ?, 'membre', ?)", email, memberName(m), m.id)).id;
         user = { id, role: 'membre' };
-        audit(req, 'portal.account_created', 'member', m.id);
+        await audit(req, 'portal.account_created', 'member', m.id);
       }
-      const link = issueUserToken(user.id, user.role === 'membre' ? 'invite' : 'reset');
-      queueEmail({
+      const link = await issueUserToken(user.id, user.role === 'membre' ? 'invite' : 'reset');
+      await queueEmail({
         to: email,
         subject: `Votre espace membre — ${settings().org_name}`,
         text: `Bonjour ${m.first_name || ''},\n\nPour activer votre espace membre et choisir votre mot de passe, ouvrez ce lien (valable 7 jours) :\n${link}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.`,
@@ -83,8 +83,8 @@ r.post('/acces', (req, res) => {
 
 r.use(requireMember);
 
-const me = (req: Request): Member => {
-  const m = getMember(req.user!.member_id!);
+const me = async (req: Request): Promise<Member> => {
+  const m = await getMember(req.user!.member_id!);
   if (!m) throw new Error('Fiche membre introuvable');
   return m;
 };
@@ -92,11 +92,11 @@ const me = (req: Request): Member => {
 // ---------------------------------------------------------------------------
 // Accueil
 // ---------------------------------------------------------------------------
-r.get('/', (req, res) => {
-  const m = me(req);
-  const t = getType(m.type_id)!;
+r.get('/', async (req, res) => {
+  const m = await me(req);
+  const t = (await getType(m.type_id))!;
   const st = subscriptionState(m, t.subscription_required);
-  const events = all<{ title: string; slug: string; starts_at: string; location: string | null }>(
+  const events = await all<{ title: string; slug: string; starts_at: string; location: string | null }>(
     "SELECT title, slug, starts_at, location FROM events WHERE status = 'published' AND substr(starts_at,1,10) >= ? ORDER BY starts_at LIMIT 3", today());
   const needsRenewal = t.subscription_required && t.amount_cents > 0 && st.key !== 'ok';
   res.send(portalPage(req, res, 'Mon espace', html`
@@ -116,8 +116,8 @@ r.get('/', (req, res) => {
     </div>`));
 });
 
-r.post('/renouveler', (req, res) => {
-  const pr = renewalRequest(req.user!.member_id!);
+r.post('/renouveler', async (req, res) => {
+  const pr = await renewalRequest(req.user!.member_id!);
   if (!pr) {
     flash(res, 'info', 'Aucune cotisation à régler.');
     return void res.redirect('/espace');
@@ -128,12 +128,12 @@ r.post('/renouveler', (req, res) => {
 // ---------------------------------------------------------------------------
 // Profil
 // ---------------------------------------------------------------------------
-function profilePage(req: Request, res: Response, m: Member, errors: Record<string, string> = {}): string {
+async function profilePage(req: Request, res: Response, m: Member, errors: Record<string, string> = {}): Promise<string> {
   const iban = decrypt(m.iban_enc);
   return portalPage(req, res, 'Mon profil', html`
     ${pageHeader('Mon profil', { subtitle: 'Vos informations personnelles. Mettez-les à jour à tout moment.' })}
     <form method="post" action="/espace/profil" class="card card-body stack">${csrf(req)}
-      ${memberFields({ mode: 'portal', m: { ...m, iban: iban ? mask(formatIban(iban)) : '' }, types: [], errors, fields: customFields(false) })}
+      ${await memberFields({ mode: 'portal', m: { ...m, iban: iban ? mask(formatIban(iban)) : '' }, types: [], errors, fields: await customFields(false) })}
       <div><button class="btn btn-primary" type="submit">Enregistrer</button></div>
     </form>
     ${card('Mes données (RGPD)', html`
@@ -145,40 +145,40 @@ function profilePage(req: Request, res: Response, m: Member, errors: Record<stri
   `);
 }
 
-r.get('/profil', (req, res) => void res.send(profilePage(req, res, me(req))));
+r.get('/profil', async (req, res) => void res.send(await profilePage(req, res, await me(req))));
 
-r.post('/profil', (req, res) => {
-  const m = me(req);
+r.post('/profil', async (req, res) => {
+  const m = await me(req);
   const f = new Form(req.body);
-  const data = parseMember(f, 'portal', [], customFields(false), m);
-  if (!f.ok) return void res.status(400).send(profilePage(req, res, { ...m, ...data } as Member, f.errors));
+  const data = await parseMember(f, 'portal', [], await customFields(false), m);
+  if (!f.ok) return void res.status(400).send(await profilePage(req, res, { ...m, ...data } as Member, f.errors));
   const changed = Object.entries(data).filter(([k, v]) => v !== undefined && (m as unknown as Record<string, unknown>)[k] !== v).map(([k]) => k);
   const merged = { ...m, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)) } as Member;
-  run(
+  await run(
     `UPDATE members SET civility = ?, first_name = ?, last_name = ?, company = ?, company_number = ?, email = ?, phone = ?, mobile = ?, address = ?,
       postal_code = ?, city = ?, country = ?, birth_date = ?, iban_enc = ?, newsletter_consent = ?, public_profile = ?, note_public = ?, custom_json = ?, updated_at = ? WHERE id = ?`,
     merged.civility, merged.first_name, merged.last_name, merged.company, merged.company_number, merged.email, merged.phone, merged.mobile, merged.address,
     merged.postal_code, merged.city, merged.country, merged.birth_date, merged.iban_enc, merged.newsletter_consent, merged.public_profile, merged.note_public,
     merged.custom_json, sqlNow(), m.id,
   );
-  audit(req, 'portal.profile_updated', 'member', m.id, { fields: changed.filter((k) => !k.endsWith('_enc')) });
+  await audit(req, 'portal.profile_updated', 'member', m.id, { fields: changed.filter((k) => !k.endsWith('_enc')) });
   flash(res, 'success', 'Vos informations ont été mises à jour.');
   res.redirect('/espace/profil');
 });
 
-r.get('/donnees.json', (req, res) => {
-  const m = me(req);
-  audit(req, 'gdpr.self_export', 'member', m.id);
+r.get('/donnees.json', async (req, res) => {
+  const m = await me(req);
+  await audit(req, 'gdpr.self_export', 'member', m.id);
   res.setHeader('Content-Disposition', `attachment; filename="mes-donnees-${m.ref}.json"`);
-  res.json(memberExport(m.id));
+  res.json(await memberExport(m.id));
 });
 
-r.post('/suppression', (req, res) => {
-  const m = me(req);
-  run('UPDATE members SET deletion_requested_at = ? WHERE id = ?', sqlNow(), m.id);
-  audit(req, 'gdpr.deletion_requested', 'member', m.id);
+r.post('/suppression', async (req, res) => {
+  const m = await me(req);
+  await run('UPDATE members SET deletion_requested_at = ? WHERE id = ?', sqlNow(), m.id);
+  await audit(req, 'gdpr.deletion_requested', 'member', m.id);
   const to = settings().org_email;
-  if (to) queueEmail({ to, subject: `Demande de suppression de données : ${m.ref}`, text: `${memberName(m)} (${m.ref}) demande la suppression de ses données personnelles.\n${config.baseUrl}/adherents/${m.id}`, kind: 'notification' });
+  if (to) await queueEmail({ to, subject: `Demande de suppression de données : ${m.ref}`, text: `${memberName(m)} (${m.ref}) demande la suppression de ses données personnelles.\n${config.baseUrl}/adherents/${m.id}`, kind: 'notification' });
   flash(res, 'success', "Votre demande a été transmise à l'association. Elle sera traitée dans un délai d'un mois.");
   res.redirect('/espace/profil');
 });
@@ -186,11 +186,11 @@ r.post('/suppression', (req, res) => {
 // ---------------------------------------------------------------------------
 // Cotisations, carte, événements
 // ---------------------------------------------------------------------------
-r.get('/cotisations', (req, res) => {
-  const m = me(req);
-  const subs = all<{ id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; type_label: string }>(
+r.get('/cotisations', async (req, res) => {
+  const m = await me(req);
+  const subs = await all<{ id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; type_label: string }>(
     'SELECT s.*, t.label AS type_label FROM subscriptions s LEFT JOIN member_types t ON t.id = s.type_id WHERE s.member_id = ? ORDER BY s.date_start DESC', m.id);
-  const donations = all<{ ref: string; date: string; amount_cents: number; status: string }>("SELECT ref, date, amount_cents, status FROM donations WHERE member_id = ? AND status = 'paid' ORDER BY date DESC", m.id);
+  const donations = await all<{ ref: string; date: string; amount_cents: number; status: string }>("SELECT ref, date, amount_cents, status FROM donations WHERE member_id = ? AND status = 'paid' ORDER BY date DESC", m.id);
   res.send(portalPage(req, res, 'Mes cotisations', html`
     ${pageHeader('Mes cotisations et dons')}
     ${card('Cotisations', subs.length ? html`<table class="table"><thead><tr><th>Période</th><th>Type</th><th class="right">Montant</th><th></th></tr></thead><tbody>
@@ -203,19 +203,19 @@ r.get('/cotisations', (req, res) => {
 
 r.get('/cotisations/:id/recu', async (req, res, next) => {
   const { subscriptionReceipt } = await import('./subscriptions.ts');
-  const sub = get<{ member_id: number }>('SELECT member_id FROM subscriptions WHERE id = ?', Number(req.params.id));
+  const sub = await get<{ member_id: number }>('SELECT member_id FROM subscriptions WHERE id = ?', Number(req.params.id));
   if (!sub || sub.member_id !== req.user!.member_id) return next();
-  res.send(subscriptionReceipt(Number(req.params.id)));
+  res.send(await subscriptionReceipt(Number(req.params.id)));
 });
 
 r.get('/carte', async (req, res) => {
   const { memberCard } = await import('./members.ts');
-  res.send(await memberCard(me(req).id));
+  res.send(await memberCard((await me(req)).id));
 });
 
-r.get('/evenements', (req, res) => {
-  const m = me(req);
-  const regs = all<{ title: string; slug: string; starts_at: string; seats: number; status: string; paid: number; amount_cents: number }>(
+r.get('/evenements', async (req, res) => {
+  const m = await me(req);
+  const regs = await all<{ title: string; slug: string; starts_at: string; seats: number; status: string; paid: number; amount_cents: number }>(
     `SELECT e.title, e.slug, e.starts_at, r.seats, r.status, r.paid, r.amount_cents FROM event_registrations r JOIN events e ON e.id = r.event_id
      WHERE r.member_id = ? OR r.email = ? ORDER BY e.starts_at DESC`, m.id, m.email ?? '');
   res.send(portalPage(req, res, 'Mes événements', html`

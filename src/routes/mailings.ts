@@ -18,7 +18,7 @@ interface Mailing { id: number; subject: string; body: string; filters_json: str
 
 export const unsubscribeLink = (memberId: number): string => `${config.baseUrl}/desinscription/${memberId}/${hmac(`unsub:${memberId}`).slice(0, 24)}`;
 
-function recipients(f: Filters, statutory: boolean): Member[] {
+async function recipients(f: Filters, statutory: boolean): Promise<Member[]> {
   const where = ['m.email IS NOT NULL', 'm.anonymized_at IS NULL'];
   const params: (string | number)[] = [];
   const statuses = f.statuses.filter((s) => ['draft', 'active', 'resigned', 'excluded'].includes(s));
@@ -37,7 +37,10 @@ function recipients(f: Filters, statutory: boolean): Member[] {
   if (f.sub === 'late') { where.push('mt.subscription_required = 1 AND (m.subscription_end IS NULL OR m.subscription_end < ?)'); params.push(t); }
   if (f.sub === 'expiring') { where.push('mt.subscription_required = 1 AND m.subscription_end BETWEEN ? AND ?'); params.push(t, addDays(t, 30)); }
   if (!statutory) where.push('m.newsletter_consent = 1');
-  return all<Member & { type_label: string }>(`SELECT m.*, mt.label AS type_label FROM members m JOIN member_types mt ON mt.id = m.type_id WHERE ${where.join(' AND ')} GROUP BY LOWER(m.email) ORDER BY m.id`, ...params);
+  // Un seul envoi par adresse e-mail
+  return await all<Member & { type_label: string }>(
+    `SELECT * FROM (SELECT DISTINCT ON (m.email) m.*, mt.label AS type_label FROM members m JOIN member_types mt ON mt.id = m.type_id
+     WHERE ${where.join(' AND ')} ORDER BY m.email, m.id) x ORDER BY x.id`, ...params);
 }
 
 function parseFilters(f: Form): Filters {
@@ -51,9 +54,9 @@ function parseFilters(f: Form): Filters {
 
 const VARS = ['prenom', 'nom', 'nom_complet', 'reference', 'type', 'fin_cotisation', 'espace_membre', 'association'];
 
-r.get('/', requirePerm('mailing:send'), (req, res) => {
-  const rows = all<Mailing>('SELECT * FROM mailings ORDER BY id DESC LIMIT 200');
-  const consent = scalar("SELECT COUNT(*) FROM members WHERE status = 'active' AND newsletter_consent = 1 AND email IS NOT NULL");
+r.get('/', requirePerm('mailing:send'), async (req, res) => {
+  const rows = await all<Mailing>('SELECT * FROM mailings ORDER BY id DESC LIMIT 200');
+  const consent = await scalar("SELECT COUNT(*) FROM members WHERE status = 'active' AND newsletter_consent = 1 AND email IS NOT NULL");
   res.send(appPage(req, res, 'E-mailings', html`
     ${pageHeader('E-mailings', { subtitle: 'Envois groupés aux membres : convocations, lettres d’information, rappels.', actions: btn('Nouvel e-mailing', '/emailings/nouveau', { icon: 'plus', tone: 'primary' }) })}
     ${!smtpEnabled() ? html`<div class="flash flash-info"><span>Aucun serveur SMTP configuré : les e-mails sont enregistrés dans le journal sans être envoyés. Renseignez SMTP_HOST dans le fichier .env.</span></div>` : ''}
@@ -64,9 +67,9 @@ r.get('/', requirePerm('mailing:send'), (req, res) => {
     </tbody></table>` : empty('Aucun e-mailing', 'Convoquez votre AG ou envoyez votre lettre d’information.'), { flush: true })}`));
 });
 
-function mailingForm(req: Request, res: Response, m: Partial<Mailing>, errors: Record<string, string> = {}): string {
+async function mailingForm(req: Request, res: Response, m: Partial<Mailing>, errors: Record<string, string> = {}): Promise<string> {
   const f: Filters = m.filters_json ? JSON.parse(m.filters_json) : { statuses: ['active'], types: [], tags: [], sub: '' };
-  const tags = all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label');
+  const tags = await all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label');
   return appPage(req, res, 'E-mailing', html`
     ${pageHeader(m.id ? 'Modifier le brouillon' : 'Nouvel e-mailing', { crumbs: [['E-mailings', '/emailings']] })}
     <form method="post" class="grid-2-1">${csrf(req)}
@@ -80,7 +83,7 @@ function mailingForm(req: Request, res: Response, m: Partial<Mailing>, errors: R
       <div class="card card-body stack">
         <h3>Destinataires</h3>
         ${field('Statut', html`<div class="chips">${[['active', 'Validés'], ['draft', 'À valider'], ['resigned', 'Résiliés']].map(([k, l]) => html`<label class="chip-check"><input type="checkbox" name="statuses" value="${k}" ${f.statuses.includes(k) ? 'checked' : ''}><span>${l}</span></label>`)}</div>`)}
-        ${field('Types', html`<div class="chips">${activeTypes().map((t) => html`<label class="chip-check"><input type="checkbox" name="types" value="${t.id}" ${f.types.includes(t.id) ? 'checked' : ''}><span>${t.label}</span></label>`)}</div>`, { hint: 'Aucun = tous' })}
+        ${field('Types', html`<div class="chips">${(await activeTypes()).map((t) => html`<label class="chip-check"><input type="checkbox" name="types" value="${t.id}" ${f.types.includes(t.id) ? 'checked' : ''}><span>${t.label}</span></label>`)}</div>`, { hint: 'Aucun = tous' })}
         ${tags.length ? field('Catégories', html`<div class="chips">${tags.map((t) => html`<label class="chip-check"><input type="checkbox" name="tags" value="${t.id}" ${f.tags.includes(t.id) ? 'checked' : ''}><span>${t.label}</span></label>`)}</div>`) : ''}
         ${field('Cotisation', html`<select name="sub">${[['', 'Toutes'], ['ok', 'À jour'], ['expiring', 'Expire sous 30 j'], ['late', 'En retard / aucune']].map(([k, l]) => html`<option value="${k}" ${f.sub === k ? 'selected' : ''}>${l}</option>`)}</select>`)}
       </div>
@@ -96,18 +99,18 @@ function parseMailing(f: Form) {
   };
 }
 
-r.get('/nouveau', requirePerm('mailing:send'), (req, res) => void res.send(mailingForm(req, res, {})));
-r.post('/nouveau', requirePerm('mailing:send'), (req, res) => {
+r.get('/nouveau', requirePerm('mailing:send'), async (req, res) => void res.send(await mailingForm(req, res, {})));
+r.post('/nouveau', requirePerm('mailing:send'), async (req, res) => {
   const f = new Form(req.body);
   const m = parseMailing(f);
-  if (!f.ok) return void res.status(400).send(mailingForm(req, res, m as Partial<Mailing>, f.errors));
-  const id = run('INSERT INTO mailings (subject, body, filters_json, statutory, created_by) VALUES (?, ?, ?, ?, ?)', m.subject, m.body, m.filters_json, m.statutory, req.user!.id).id;
-  audit(req, 'mailing.created', 'mailing', id);
+  if (!f.ok) return void res.status(400).send(await mailingForm(req, res, m as Partial<Mailing>, f.errors));
+  const id = (await run('INSERT INTO mailings (subject, body, filters_json, statutory, created_by) VALUES (?, ?, ?, ?, ?)', m.subject, m.body, m.filters_json, m.statutory, req.user!.id)).id;
+  await audit(req, 'mailing.created', 'mailing', id);
   res.redirect(`/emailings/${id}`);
 });
 
-const loadMailing = (req: Request): Mailing => {
-  const m = get<Mailing>('SELECT * FROM mailings WHERE id = ?', Number(req.params.id));
+const loadMailing = async (req: Request): Promise<Mailing> => {
+  const m = await get<Mailing>('SELECT * FROM mailings WHERE id = ?', Number(req.params.id));
   if (!m) throw new NotFoundError('E-mailing');
   return m;
 };
@@ -121,17 +124,17 @@ function personalize(m: Mailing, member: Member & { type_label?: string }): stri
   return m.statutory ? text : `${text}\n\n—\nVous recevez ce message car vous avez accepté les communications de ${s.org_name}.\nSe désinscrire : ${unsubscribeLink(member.id)}`;
 }
 
-r.get('/journal', requirePerm('mailing:send'), (req, res) => {
+r.get('/journal', requirePerm('mailing:send'), async (req, res) => {
   const status = qs(req.query.statut);
   const page = pageParam(req);
   const valid = ['queued', 'sent', 'failed', 'logged'].includes(status);
-  const total = scalar(`SELECT COUNT(*) FROM email_outbox ${valid ? 'WHERE status = ?' : "WHERE ? = ''"}`, valid ? status : '');
-  const rows = all<{ id: number; to_email: string; subject: string; kind: string; status: string; error: string | null; created_at: string; member_id: number | null; body_text: string }>(
+  const total = await scalar(`SELECT COUNT(*) FROM email_outbox ${valid ? 'WHERE status = ?' : "WHERE ? = ''"}`, valid ? status : '');
+  const rows = await all<{ id: number; to_email: string; subject: string; kind: string; status: string; error: string | null; created_at: string; member_id: number | null; body_text: string }>(
     `SELECT * FROM email_outbox ${valid ? 'WHERE status = ?' : "WHERE ? = ''"} ORDER BY id DESC LIMIT 50 OFFSET ?`, valid ? status : '', (page - 1) * 50);
   const tone = { sent: 'green', logged: 'blue', queued: 'amber', failed: 'red' } as const;
   res.send(appPage(req, res, 'Journal des e-mails', html`
     ${pageHeader('Journal des e-mails', { subtitle: smtpEnabled() ? 'Tous les e-mails envoyés par la plateforme.' : 'SMTP non configuré : les e-mails sont journalisés ici (statut « journalisé ») sans être envoyés.',
-      actions: scalar("SELECT COUNT(*) FROM email_outbox WHERE status = 'failed'") ? postBtn(req, '/emailings/journal/relancer', 'Réessayer les échecs', { icon: 'refresh' }) : '' })}
+      actions: await scalar("SELECT COUNT(*) FROM email_outbox WHERE status = 'failed'") ? postBtn(req, '/emailings/journal/relancer', 'Réessayer les échecs', { icon: 'refresh' }) : '' })}
     <div class="tabs">${[['', 'Tous'], ['sent', 'Envoyés'], ['logged', 'Journalisés'], ['queued', 'En file'], ['failed', 'Échecs']].map(([k, l]) => html`<a href="?statut=${k}" class="${status === k ? 'active' : ''}">${l}</a>`)}</div>
     ${card('', rows.length ? html`<table class="table"><thead><tr><th>Date</th><th>Destinataire</th><th>Objet</th><th>Nature</th><th>Statut</th></tr></thead><tbody>
       ${rows.map((e) => html`<tr><td class="nowrap muted">${fmtDateTime(e.created_at)}</td><td>${e.member_id ? html`<a href="/adherents/${e.member_id}">${e.to_email}</a>` : e.to_email}</td>
@@ -140,17 +143,17 @@ r.get('/journal', requirePerm('mailing:send'), (req, res) => {
     </tbody></table>${pagination(req, page, total, 50)}` : empty('Aucun e-mail', ''), { flush: true })}`));
 });
 
-r.post('/journal/relancer', requirePerm('mailing:send'), (req, res) => {
-  run("UPDATE email_outbox SET status = 'queued', attempts = 0 WHERE status = 'failed'");
-  void processOutbox();
-  audit(req, 'mail.retry_failed', 'mailing', null);
+r.post('/journal/relancer', requirePerm('mailing:send'), async (req, res) => {
+  await run("UPDATE email_outbox SET status = 'queued', attempts = 0 WHERE status = 'failed'");
+  void await processOutbox();
+  await audit(req, 'mail.retry_failed', 'mailing', null);
   flash(res, 'success', 'Les e-mails en échec ont été remis en file.');
   res.redirect('/emailings/journal');
 });
 
-r.get('/:id', requirePerm('mailing:send'), (req, res) => {
-  const m = loadMailing(req);
-  const list = recipients(JSON.parse(m.filters_json), !!m.statutory);
+r.get('/:id', requirePerm('mailing:send'), async (req, res) => {
+  const m = await loadMailing(req);
+  const list = await recipients(JSON.parse(m.filters_json), !!m.statutory);
   const sample = list[0];
   res.send(appPage(req, res, m.subject, html`
     ${pageHeader(m.subject, { crumbs: [['E-mailings', '/emailings']], subtitle: html`${m.statutory ? badge('Statutaire', 'violet') : badge('Information (abonnés uniquement)', 'blue')} ${m.status === 'sent' ? badge(`Envoyé le ${fmtDateTime(m.sent_at)} à ${m.recipients_count} destinataires`, 'green') : badge('Brouillon', 'gray')}`,
@@ -161,38 +164,38 @@ r.get('/:id', requirePerm('mailing:send'), (req, res) => {
     </div>`));
 });
 
-r.get('/:id/modifier', requirePerm('mailing:send'), (req, res) => {
-  const m = loadMailing(req);
+r.get('/:id/modifier', requirePerm('mailing:send'), async (req, res) => {
+  const m = await loadMailing(req);
   if (m.status !== 'draft') return void res.redirect(`/emailings/${m.id}`);
-  res.send(mailingForm(req, res, m));
+  res.send(await mailingForm(req, res, m));
 });
 
-r.post('/:id/modifier', requirePerm('mailing:send'), (req, res) => {
-  const existing = loadMailing(req);
+r.post('/:id/modifier', requirePerm('mailing:send'), async (req, res) => {
+  const existing = await loadMailing(req);
   if (existing.status !== 'draft') return void res.redirect(`/emailings/${existing.id}`);
   const f = new Form(req.body);
   const m = parseMailing(f);
-  if (!f.ok) return void res.status(400).send(mailingForm(req, res, { ...m, id: existing.id } as Partial<Mailing>, f.errors));
-  run('UPDATE mailings SET subject = ?, body = ?, filters_json = ?, statutory = ? WHERE id = ?', m.subject, m.body, m.filters_json, m.statutory, existing.id);
+  if (!f.ok) return void res.status(400).send(await mailingForm(req, res, { ...m, id: existing.id } as Partial<Mailing>, f.errors));
+  await run('UPDATE mailings SET subject = ?, body = ?, filters_json = ?, statutory = ? WHERE id = ?', m.subject, m.body, m.filters_json, m.statutory, existing.id);
   res.redirect(`/emailings/${existing.id}`);
 });
 
-r.post('/:id/envoyer', requirePerm('mailing:send'), (req, res) => {
-  const m = loadMailing(req);
+r.post('/:id/envoyer', requirePerm('mailing:send'), async (req, res) => {
+  const m = await loadMailing(req);
   if (m.status !== 'draft') return void res.redirect(`/emailings/${m.id}`);
-  const list = recipients(JSON.parse(m.filters_json), !!m.statutory);
-  tx(() => {
-    for (const member of list) queueEmail({ to: member.email!, subject: m.subject, text: personalize(m, member), kind: 'mailing', memberId: member.id, mailingId: m.id });
-    run("UPDATE mailings SET status = 'sent', sent_at = ?, recipients_count = ? WHERE id = ?", sqlNow(), list.length, m.id);
+  const list = await recipients(JSON.parse(m.filters_json), !!m.statutory);
+  await tx(async () => {
+    for (const member of list) await queueEmail({ to: member.email!, subject: m.subject, text: personalize(m, member), kind: 'mailing', memberId: member.id, mailingId: m.id });
+    await run("UPDATE mailings SET status = 'sent', sent_at = ?, recipients_count = ? WHERE id = ?", sqlNow(), list.length, m.id);
   });
-  audit(req, 'mailing.sent', 'mailing', m.id, { recipients: list.length });
+  await audit(req, 'mailing.sent', 'mailing', m.id, { recipients: list.length });
   flash(res, 'success', `E-mailing mis en file pour ${list.length} destinataire(s).`);
   res.redirect(`/emailings/${m.id}`);
 });
 
-r.post('/:id/supprimer', requirePerm('mailing:send'), (req, res) => {
-  const m = loadMailing(req);
-  if (m.status === 'draft') run('DELETE FROM mailings WHERE id = ?', m.id);
+r.post('/:id/supprimer', requirePerm('mailing:send'), async (req, res) => {
+  const m = await loadMailing(req);
+  if (m.status === 'draft') await run('DELETE FROM mailings WHERE id = ?', m.id);
   res.redirect('/emailings');
 });
 
