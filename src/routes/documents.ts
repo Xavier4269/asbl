@@ -1,10 +1,10 @@
 import { Router, type Request } from 'express';
 import multer from 'multer';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.ts';
 import { all, get, run } from '../db/index.ts';
+import { deleteFiles, getFile, putFile } from '../lib/storage.ts';
 import { audit, can, csrfAfterUpload, flash, ForbiddenError, NotFoundError, type Perm } from '../lib/auth.ts';
 import { fmtDateTime } from '../lib/format.ts';
 import { html, type SafeHtml } from '../lib/html.ts';
@@ -41,9 +41,9 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: con
 
 const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} Mo` : `${Math.ceil(n / 1024)} Ko`);
 
-export function documentsCard(req: Request, entity: Entity, entityId: number, action: string): SafeHtml {
+export async function documentsCard(req: Request, entity: Entity, entityId: number, action: string): Promise<SafeHtml> {
   const section = SECTIONS[ENTITY_SECTION[entity]];
-  const docs = all<{ id: number; original_name: string; size: number; created_at: string }>(
+  const docs = await all<{ id: number; original_name: string; size: number; created_at: string }>(
     'SELECT id, original_name, size, created_at FROM documents WHERE entity = ? AND entity_id = ? ORDER BY id DESC', entity, entityId);
   const canWrite = can(req.user, section.write);
   return card('Documents', html`
@@ -66,11 +66,11 @@ r.post('/:section/:id/documents', (req, res, next) => {
   if (!sec) return next();
   if (!can(req.user, sec.write)) return next(new ForbiddenError());
   next();
-}, upload.single('file'), csrfAfterUpload, (req, res) => {
+}, upload.single('file'), csrfAfterUpload, async (req, res) => {
   const sec = sectionOf(req.params.section)!;
   const id = Number(req.params.id);
   const back = `/${String(req.params.section)}/${id}`;
-  if (!Number.isInteger(id) || !get(`SELECT 1 FROM ${sec.table} WHERE id = ?`, id)) throw new NotFoundError();
+  if (!Number.isInteger(id) || !await get(`SELECT 1 FROM ${sec.table} WHERE id = ?`, id)) throw new NotFoundError();
   const file = req.file;
   if (!file) {
     flash(res, 'error', 'Aucun fichier reçu.');
@@ -84,45 +84,41 @@ r.post('/:section/:id/documents', (req, res, next) => {
     return void res.redirect(back);
   }
   const stored = randomUUID();
-  writeFileSync(path.join(config.documentsDir, stored), file.buffer, { mode: 0o600 });
+  await putFile(stored, file.buffer, rule.mime);
   const name = file.originalname.replace(/[^\p{L}\p{N} ._()-]/gu, '_').slice(0, 150) || `document.${ext}`;
-  const docId = run(
+  const docId = (await run(
     'INSERT INTO documents (entity, entity_id, original_name, stored_name, mime, size, sha256, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     sec.entity, id, name, stored, rule.mime, file.size, createHash('sha256').update(file.buffer).digest('hex'), req.user!.id,
-  ).id;
-  audit(req, 'document.uploaded', sec.entity, id, { document: docId, name });
+  )).id;
+  await audit(req, 'document.uploaded', sec.entity, id, { document: docId, name });
   flash(res, 'success', 'Document ajouté.');
   res.redirect(back);
 });
 
-function loadDoc(req: Request, write = false) {
-  const d = get<{ id: number; entity: Entity; entity_id: number; original_name: string; stored_name: string; mime: string }>('SELECT * FROM documents WHERE id = ?', Number(req.params.id));
+async function loadDoc(req: Request, write = false) {
+  const d = await get<{ id: number; entity: Entity; entity_id: number; original_name: string; stored_name: string; mime: string }>('SELECT * FROM documents WHERE id = ?', Number(req.params.id));
   if (!d) throw new NotFoundError('Document');
   const sec = SECTIONS[ENTITY_SECTION[d.entity]];
   if (!sec || !can(req.user, write ? sec.write : sec.read)) throw new ForbiddenError();
   return { d, section: ENTITY_SECTION[d.entity] };
 }
 
-r.get('/documents/:id', (req, res) => {
-  const { d } = loadDoc(req);
-  const file = path.join(config.documentsDir, d.stored_name);
-  if (!/^[0-9a-f-]{36}$/.test(d.stored_name) || !existsSync(file)) throw new NotFoundError('Fichier');
-  audit(req, 'document.downloaded', d.entity, d.entity_id, { document: d.id });
+r.get('/documents/:id', async (req, res) => {
+  const { d } = await loadDoc(req);
+  const data = /^[0-9a-f-]{36}$/.test(d.stored_name) ? await getFile(d.stored_name) : null;
+  if (!data) throw new NotFoundError('Fichier');
+  await audit(req, 'document.downloaded', d.entity, d.entity_id, { document: d.id });
   res.setHeader('Content-Type', d.mime);
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(d.original_name)}`);
   res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-  createReadStream(file).pipe(res);
+  res.send(data);
 });
 
-r.post('/documents/:id/supprimer', (req, res) => {
-  const { d, section } = loadDoc(req, true);
-  run('DELETE FROM documents WHERE id = ?', d.id);
-  try {
-    unlinkSync(path.join(config.documentsDir, d.stored_name));
-  } catch {
-    /* déjà absent */
-  }
-  audit(req, 'document.deleted', d.entity, d.entity_id, { name: d.original_name });
+r.post('/documents/:id/supprimer', async (req, res) => {
+  const { d, section } = await loadDoc(req, true);
+  await run('DELETE FROM documents WHERE id = ?', d.id);
+  await deleteFiles([d.stored_name]).catch((e) => console.error('Suppression du fichier', e));
+  await audit(req, 'document.deleted', d.entity, d.entity_id, { name: d.original_name });
   flash(res, 'success', 'Document supprimé.');
   res.redirect(`/${section}/${d.entity_id}`);
 });

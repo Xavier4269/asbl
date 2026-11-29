@@ -2,10 +2,10 @@ import type { Request, Response } from 'express';
 import { can, readFlash, ROLE_LABELS, type Perm } from '../lib/auth.ts';
 import { html, raw, safeColor, type SafeHtml } from '../lib/html.ts';
 import { initials } from '../lib/format.ts';
-import { scalar, settings } from '../db/index.ts';
+import { settings } from '../db/index.ts';
 import { csrf, icon } from './ui.ts';
 
-type NavItem = { label: string; href: string; icon: string; perm?: Perm; count?: () => number };
+type NavItem = { label: string; href: string; icon: string; perm?: Perm; count?: 'drafts' | 'openPayments' };
 
 const NAV: { title: string; items: NavItem[] }[] = [
   {
@@ -18,7 +18,7 @@ const NAV: { title: string; items: NavItem[] }[] = [
   {
     title: 'Adhérents',
     items: [
-      { label: 'Adhérents', href: '/adherents', icon: 'users', perm: 'members:read', count: () => scalar("SELECT COUNT(*) FROM members WHERE status = 'draft'") },
+      { label: 'Adhérents', href: '/adherents', icon: 'users', perm: 'members:read', count: 'drafts' },
       { label: 'Cotisations', href: '/cotisations', icon: 'idcard', perm: 'members:read' },
       { label: "Types d'adhérent", href: '/types', icon: 'layers', perm: 'members:read' },
       { label: 'Registre des membres', href: '/adherents/registre', icon: 'book', perm: 'members:read' },
@@ -27,7 +27,7 @@ const NAV: { title: string; items: NavItem[] }[] = [
   {
     title: 'Finances',
     items: [
-      { label: 'Paiements attendus', href: '/paiements', icon: 'clock', perm: 'finance:read', count: () => scalar("SELECT COUNT(*) FROM payment_requests WHERE status = 'open'") },
+      { label: 'Paiements attendus', href: '/paiements', icon: 'clock', perm: 'finance:read', count: 'openPayments' },
       { label: 'Trésorerie', href: '/tresorerie', icon: 'bank', perm: 'finance:read' },
       { label: 'Dons', href: '/dons', icon: 'heart', perm: 'finance:read' },
       { label: 'Factures', href: '/factures', icon: 'invoice', perm: 'finance:read' },
@@ -88,7 +88,7 @@ export function appPage(req: Request, res: Response, title: string, body: unknow
     if (!items.length) return '';
     return html`<div class="nav-group"><span class="nav-title">${g.title}</span>
       ${items.map((i) => {
-        const n = i.count ? i.count() : 0;
+        const n = i.count ? (req.navCounts?.[i.count] ?? 0) : 0;
         return html`<a href="${i.href}" class="nav-item ${isActive(req, i.href) ? 'active' : ''}">${icon(i.icon)}<span>${i.label}</span>${n ? html`<b class="nav-count">${n}</b>` : ''}</a>`;
       })}</div>`;
   });

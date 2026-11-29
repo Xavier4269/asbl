@@ -46,18 +46,18 @@ export function parseCustom(f: Form, fields: CustomField[], previous: Record<str
 }
 
 /** Formulaire de fiche adhérent, partagé entre back-office, adhésion publique et espace membre. */
-export function memberFields(opts: {
+export async function memberFields(opts: {
   mode: Mode;
   m: Partial<Member> & { national_id?: string; iban?: string };
   types: MemberType[];
   errors: Record<string, string>;
   fields: CustomField[];
   tagIds?: number[];
-}): SafeHtml {
+}): Promise<SafeHtml> {
   const { mode, m, errors } = opts;
   const e = (k: string) => errors[k];
   const custom = JSON.parse(m.custom_json || '{}') as Record<string, unknown>;
-  const tags = mode === 'admin' ? all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label') : [];
+  const tags = mode === 'admin' ? await all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label') : [];
 
   return html`
     ${mode !== 'portal' ? html`<fieldset class="form-section"><legend>Adhésion</legend><div class="grid-2">

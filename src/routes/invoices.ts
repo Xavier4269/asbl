@@ -29,13 +29,13 @@ interface Line { description: string; qty: number; unit_price_cents: number; vat
 
 const lineTotal = (l: Line) => Math.round(l.qty * l.unit_price_cents);
 
-r.get('/', requirePerm('finance:read'), (req, res) => {
+r.get('/', requirePerm('finance:read'), async (req, res) => {
   const status = qs(req.query.statut);
-  const rows = all<Invoice>(`SELECT * FROM invoices ${status in STATUS ? 'WHERE status = ?' : "WHERE ? = ''"} ORDER BY COALESCE(date, created_at) DESC, id DESC LIMIT 300`, status in STATUS ? status : '');
-  const unpaid = scalar("SELECT COALESCE(SUM(total_ttc_cents),0) FROM invoices WHERE status = 'sent'");
-  const overdue = scalar("SELECT COALESCE(SUM(total_ttc_cents),0) FROM invoices WHERE status = 'sent' AND due_date < ?", today());
+  const rows = await all<Invoice>(`SELECT * FROM invoices ${status in STATUS ? 'WHERE status = ?' : "WHERE ? = ''"} ORDER BY COALESCE(date, created_at) DESC, id DESC LIMIT 300`, status in STATUS ? status : '');
+  const unpaid = await scalar("SELECT COALESCE(SUM(total_ttc_cents),0) FROM invoices WHERE status = 'sent'");
+  const overdue = await scalar("SELECT COALESCE(SUM(total_ttc_cents),0) FROM invoices WHERE status = 'sent' AND due_date < ?", today());
   const year = today().slice(0, 4);
-  const billed = scalar("SELECT COALESCE(SUM(total_ttc_cents),0) FROM invoices WHERE status IN ('sent','paid') AND substr(date,1,4) = ?", year);
+  const billed = await scalar("SELECT COALESCE(SUM(total_ttc_cents),0) FROM invoices WHERE status IN ('sent','paid') AND substr(date,1,4) = ?", year);
   res.send(appPage(req, res, 'Factures', html`
     ${pageHeader('Factures', { subtitle: 'Facturation des partenaires, sponsors, locations de salle, prestations…', actions: can(req.user, 'finance:write') ? btn('Nouvelle facture', '/factures/nouvelle', { icon: 'plus', tone: 'primary' }) : '' })}
     <div class="stats">${stat(`Facturé ${year}`, eur(billed))}${stat('À encaisser', eur(unpaid), { tone: unpaid ? 'amber' : undefined })}${stat('En retard', eur(overdue), { tone: overdue ? 'red' : undefined })}</div>
@@ -46,8 +46,8 @@ r.get('/', requirePerm('finance:read'), (req, res) => {
     </tbody></table>` : empty('Aucune facture', 'Créez votre première facture.'), { flush: true })}`));
 });
 
-function invoiceForm(req: Request, res: Response, inv: Partial<Invoice>, lines: Line[], errors: Record<string, string> = {}): string {
-  const members = all<Member>("SELECT id, ref, first_name, last_name, company, nature FROM members WHERE status = 'active' ORDER BY COALESCE(company, last_name) LIMIT 2000");
+async function invoiceForm(req: Request, res: Response, inv: Partial<Invoice>, lines: Line[], errors: Record<string, string> = {}): Promise<string> {
+  const members = await all<Member>("SELECT id, ref, first_name, last_name, company, nature FROM members WHERE status = 'active' ORDER BY COALESCE(company, last_name) LIMIT 2000");
   const rows = lines.length ? lines : [{ description: '', qty: 1, unit_price_cents: 0, vat_rate: 0 }];
   return appPage(req, res, 'Facture', html`
     ${pageHeader(inv.id ? 'Modifier le brouillon' : 'Nouvelle facture', { crumbs: [['Factures', '/factures']] })}
@@ -82,7 +82,7 @@ function invoiceForm(req: Request, res: Response, inv: Partial<Invoice>, lines: 
     </form>`);
 }
 
-function parseInvoice(f: Form) {
+async function parseInvoice(f: Form) {
   const inv = {
     customer_name: f.text('customer_name', { required: true, max: 150 }),
     customer_email: f.email('customer_email'),
@@ -93,7 +93,7 @@ function parseInvoice(f: Form) {
     due_date: f.date('due_date', { required: true }),
     note: f.text('note', { max: 1000 }),
   };
-  if (inv.member_id && !get('SELECT 1 FROM members WHERE id = ?', inv.member_id)) inv.member_id = null;
+  if (inv.member_id && !await get('SELECT 1 FROM members WHERE id = ?', inv.member_id)) inv.member_id = null;
   const desc = f.list('line_desc'), qty = f.list('line_qty'), price = f.list('line_price'), vat = f.list('line_vat');
   const lines: Line[] = [];
   for (let i = 0; i < Math.min(desc.length, 100); i++) {
@@ -112,71 +112,71 @@ function parseInvoice(f: Form) {
   return { inv, lines };
 }
 
-function saveLines(invoiceId: number, lines: Line[]): void {
-  run('DELETE FROM invoice_lines WHERE invoice_id = ?', invoiceId);
+async function saveLines(invoiceId: number, lines: Line[]): Promise<void> {
+  await run('DELETE FROM invoice_lines WHERE invoice_id = ?', invoiceId);
   let ht = 0, vat = 0;
-  lines.forEach((l, i) => {
-    run('INSERT INTO invoice_lines (invoice_id, description, qty, unit_price_cents, vat_rate, position) VALUES (?, ?, ?, ?, ?, ?)', invoiceId, l.description, l.qty, l.unit_price_cents, l.vat_rate, i);
+  for (const [i, l] of lines.entries()) {
+    await run('INSERT INTO invoice_lines (invoice_id, description, qty, unit_price_cents, vat_rate, position) VALUES (?, ?, ?, ?, ?, ?)', invoiceId, l.description, l.qty, l.unit_price_cents, l.vat_rate, i);
     const t = lineTotal(l);
     ht += t;
     vat += Math.round((t * l.vat_rate) / 100);
-  });
-  run('UPDATE invoices SET total_ht_cents = ?, total_vat_cents = ?, total_ttc_cents = ? WHERE id = ?', ht, vat, ht + vat, invoiceId);
+  }
+  await run('UPDATE invoices SET total_ht_cents = ?, total_vat_cents = ?, total_ttc_cents = ? WHERE id = ?', ht, vat, ht + vat, invoiceId);
 }
 
-r.get('/nouvelle', requirePerm('finance:write'), (req, res) => void res.send(invoiceForm(req, res, {}, [])));
+r.get('/nouvelle', requirePerm('finance:write'), async (req, res) => void res.send(await invoiceForm(req, res, {}, [])));
 
-r.post('/nouvelle', requirePerm('finance:write'), (req, res) => {
+r.post('/nouvelle', requirePerm('finance:write'), async (req, res) => {
   const f = new Form(req.body);
-  const { inv, lines } = parseInvoice(f);
-  if (!f.ok) return void res.status(400).send(invoiceForm(req, res, inv as Partial<Invoice>, lines, f.errors));
-  const id = tx(() => {
-    const iid = run('INSERT INTO invoices (member_id, customer_name, customer_email, customer_address, customer_vat, date, due_date, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      inv.member_id, inv.customer_name, inv.customer_email, inv.customer_address, inv.customer_vat, inv.date, inv.due_date, inv.note).id;
-    saveLines(iid, lines);
+  const { inv, lines } = await parseInvoice(f);
+  if (!f.ok) return void res.status(400).send(await invoiceForm(req, res, inv as Partial<Invoice>, lines, f.errors));
+  const id = await tx(async () => {
+    const iid = (await run('INSERT INTO invoices (member_id, customer_name, customer_email, customer_address, customer_vat, date, due_date, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      inv.member_id, inv.customer_name, inv.customer_email, inv.customer_address, inv.customer_vat, inv.date, inv.due_date, inv.note)).id;
+    await saveLines(iid, lines);
     return iid;
   });
-  audit(req, 'invoice.created', 'invoice', id);
+  await audit(req, 'invoice.created', 'invoice', id);
   flash(res, 'success', 'Brouillon enregistré.');
   res.redirect(`/factures/${id}`);
 });
 
-const loadInvoice = (req: Request): Invoice => {
-  const i = get<Invoice>('SELECT * FROM invoices WHERE id = ?', Number(req.params.id));
+const loadInvoice = async (req: Request): Promise<Invoice> => {
+  const i = await get<Invoice>('SELECT * FROM invoices WHERE id = ?', Number(req.params.id));
   if (!i) throw new NotFoundError('Facture');
   return i;
 };
-const linesOf = (id: number) => all<Line>('SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY position', id);
+const linesOf = async (id: number) => await all<Line>('SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY position', id);
 
-r.get('/:id/modifier', requirePerm('finance:write'), (req, res) => {
-  const i = loadInvoice(req);
+r.get('/:id/modifier', requirePerm('finance:write'), async (req, res) => {
+  const i = await loadInvoice(req);
   if (i.status !== 'draft') return void res.redirect(`/factures/${i.id}`);
-  res.send(invoiceForm(req, res, i, linesOf(i.id)));
+  res.send(await invoiceForm(req, res, i, await linesOf(i.id)));
 });
 
-r.post('/:id/modifier', requirePerm('finance:write'), (req, res) => {
-  const i = loadInvoice(req);
+r.post('/:id/modifier', requirePerm('finance:write'), async (req, res) => {
+  const i = await loadInvoice(req);
   if (i.status !== 'draft') return void res.redirect(`/factures/${i.id}`);
   const f = new Form(req.body);
-  const { inv, lines } = parseInvoice(f);
-  if (!f.ok) return void res.status(400).send(invoiceForm(req, res, { ...inv, id: i.id } as Partial<Invoice>, lines, f.errors));
-  tx(() => {
-    run('UPDATE invoices SET member_id = ?, customer_name = ?, customer_email = ?, customer_address = ?, customer_vat = ?, date = ?, due_date = ?, note = ? WHERE id = ?',
+  const { inv, lines } = await parseInvoice(f);
+  if (!f.ok) return void res.status(400).send(await invoiceForm(req, res, { ...inv, id: i.id } as Partial<Invoice>, lines, f.errors));
+  await tx(async () => {
+    await run('UPDATE invoices SET member_id = ?, customer_name = ?, customer_email = ?, customer_address = ?, customer_vat = ?, date = ?, due_date = ?, note = ? WHERE id = ?',
       inv.member_id, inv.customer_name, inv.customer_email, inv.customer_address, inv.customer_vat, inv.date, inv.due_date, inv.note, i.id);
-    saveLines(i.id, lines);
+    await saveLines(i.id, lines);
   });
-  audit(req, 'invoice.updated', 'invoice', i.id);
+  await audit(req, 'invoice.updated', 'invoice', i.id);
   flash(res, 'success', 'Brouillon mis à jour.');
   res.redirect(`/factures/${i.id}`);
 });
 
-r.get('/:id', requirePerm('finance:read'), (req, res) => {
-  const i = loadInvoice(req);
-  const lines = linesOf(i.id);
+r.get('/:id', requirePerm('finance:read'), async (req, res) => {
+  const i = await loadInvoice(req);
+  const lines = await linesOf(i.id);
   const w = can(req.user, 'finance:write');
-  const pr = get<PaymentRequest>("SELECT * FROM payment_requests WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", i.id);
-  const pay = get<{ date: string; method: string }>('SELECT date, method FROM payments WHERE invoice_id = ? LIMIT 1', i.id);
-  const acc = all<{ id: number; label: string }>('SELECT id, label FROM bank_accounts WHERE active = 1');
+  const pr = await get<PaymentRequest>("SELECT * FROM payment_requests WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", i.id);
+  const pay = await get<{ date: string; method: string }>('SELECT date, method FROM payments WHERE invoice_id = ? LIMIT 1', i.id);
+  const acc = await all<{ id: number; label: string }>('SELECT id, label FROM bank_accounts WHERE active = 1');
   res.send(appPage(req, res, `Facture ${i.ref ?? ''}`, html`
     ${pageHeader(`${i.ref ?? 'Brouillon'} — ${i.customer_name}`, { crumbs: [['Factures', '/factures']], subtitle: html`${statusBadge(STATUS, i.status)} · ${fmtDate(i.date)} · échéance ${fmtDate(i.due_date)}`,
       actions: html`${btn('Aperçu / PDF', `/factures/${i.id}/imprimer`, { icon: 'printer', target: '_blank' })}
@@ -188,7 +188,7 @@ r.get('/:id', requirePerm('finance:read'), (req, res) => {
         ${card('Détail', html`<table class="table"><thead><tr><th>Description</th><th class="right">Qté</th><th class="right">PU HT</th><th class="right">TVA</th><th class="right">Total HT</th></tr></thead><tbody>
           ${lines.map((l) => html`<tr><td>${l.description}</td><td class="right">${l.qty}</td><td class="right">${eur(l.unit_price_cents)}</td><td class="right">${l.vat_rate} %</td><td class="right">${eur(lineTotal(l))}</td></tr>`)}
           </tbody><tfoot><tr><td colspan="4" class="right">Total HT</td><td class="right">${eur(i.total_ht_cents)}</td></tr><tr><td colspan="4" class="right">TVA</td><td class="right">${eur(i.total_vat_cents)}</td></tr><tr><td colspan="4" class="right"><strong>Total TTC</strong></td><td class="right"><strong>${eur(i.total_ttc_cents)}</strong></td></tr></tfoot></table>`, { flush: true })}
-        ${documentsCard(req, 'invoice', i.id, `/factures/${i.id}/documents`)}
+        ${await documentsCard(req, 'invoice', i.id, `/factures/${i.id}/documents`)}
       </div>
       <div class="stack">
         ${card('Client', html`<p><strong>${i.customer_name}</strong><br>${nl2br(i.customer_address)}</p><p class="muted">${i.customer_email ?? ''}${i.customer_vat ? html`<br>TVA ${i.customer_vat}` : ''}</p>${i.member_id ? html`<a href="/adherents/${i.member_id}">Fiche adhérent</a>` : ''}`)}
@@ -204,75 +204,75 @@ r.get('/:id', requirePerm('finance:read'), (req, res) => {
     </div>`));
 });
 
-r.post('/:id/valider', requirePerm('finance:write'), (req, res) => {
-  const i = loadInvoice(req);
+r.post('/:id/valider', requirePerm('finance:write'), async (req, res) => {
+  const i = await loadInvoice(req);
   if (i.status === 'draft') {
-    tx(() => {
-      const ref = nextRef('invoice', setting('invoice_prefix') || 'FA');
-      run("UPDATE invoices SET status = 'sent', ref = ?, date = CASE WHEN date < ? THEN ? ELSE date END WHERE id = ?", ref, today(), today(), i.id);
-      if (i.total_ttc_cents > 0) createPaymentRequest({ purpose: 'invoice', refId: i.id, memberId: i.member_id, email: i.customer_email, amountCents: i.total_ttc_cents, description: `Facture ${ref} — ${setting('org_name')}`, validDays: 365 });
+    await tx(async () => {
+      const ref = await nextRef('invoice', setting('invoice_prefix') || 'FA');
+      await run("UPDATE invoices SET status = 'sent', ref = ?, date = CASE WHEN date < ? THEN ? ELSE date END WHERE id = ?", ref, today(), today(), i.id);
+      if (i.total_ttc_cents > 0) await createPaymentRequest({ purpose: 'invoice', refId: i.id, memberId: i.member_id, email: i.customer_email, amountCents: i.total_ttc_cents, description: `Facture ${ref} — ${setting('org_name')}`, validDays: 365 });
     });
-    audit(req, 'invoice.validated', 'invoice', i.id);
+    await audit(req, 'invoice.validated', 'invoice', i.id);
     flash(res, 'success', 'Facture validée et numérotée.');
   }
   res.redirect(`/factures/${i.id}`);
 });
 
-r.post('/:id/envoyer', requirePerm('finance:write'), (req, res) => {
-  const i = loadInvoice(req);
-  const pr = get<PaymentRequest>("SELECT * FROM payment_requests WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", i.id);
+r.post('/:id/envoyer', requirePerm('finance:write'), async (req, res) => {
+  const i = await loadInvoice(req);
+  const pr = await get<PaymentRequest>("SELECT * FROM payment_requests WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", i.id);
   if (i.status !== 'sent' || !i.customer_email) return void res.redirect(`/factures/${i.id}`);
   const s = settings();
-  queueEmail({
+  await queueEmail({
     to: i.customer_email, subject: `Facture ${i.ref} — ${s.org_name}`, kind: 'invoice', memberId: i.member_id,
     text: `Bonjour,\n\nVeuillez trouver ci-dessous notre facture ${i.ref} du ${fmtDate(i.date)}, d'un montant de ${eur(i.total_ttc_cents)}, payable au plus tard le ${fmtDate(i.due_date)}.` +
       (pr ? `\n\nConsulter et payer : ${paymentLink(pr.token)}\nVirement : ${s.org_iban ? formatIban(s.org_iban) : ''} — communication ${pr.structured_ref}` : '') + '\n\nMerci.',
   });
-  audit(req, 'invoice.sent', 'invoice', i.id);
+  await audit(req, 'invoice.sent', 'invoice', i.id);
   flash(res, 'success', 'Facture envoyée.');
   res.redirect(`/factures/${i.id}`);
 });
 
-r.post('/:id/payer', requirePerm('finance:write'), (req, res) => {
-  const i = loadInvoice(req);
+r.post('/:id/payer', requirePerm('finance:write'), async (req, res) => {
+  const i = await loadInvoice(req);
   if (i.status !== 'sent') return void res.redirect(`/factures/${i.id}`);
   const f = new Form(req.body);
   const method = f.oneOf('method', Object.keys(PAYMENT_METHODS)) ?? 'transfer';
-  tx(() => {
-    run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, reference, invoice_id, member_id, created_by) VALUES (?, ?, ?, ?, ?, 'invoice', ?, ?, ?, ?)",
-      f.int('account_id') ?? defaultAccount(method), f.date('date') ?? today(), i.total_ttc_cents, method, `Facture ${i.ref} — ${i.customer_name}`, i.ref, i.id, i.member_id, req.user!.id);
-    run("UPDATE invoices SET status = 'paid' WHERE id = ?", i.id);
-    run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open'", i.id);
+  await tx(async () => {
+    await run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, reference, invoice_id, member_id, created_by) VALUES (?, ?, ?, ?, ?, 'invoice', ?, ?, ?, ?)",
+      f.int('account_id') ?? await defaultAccount(method), f.date('date') ?? today(), i.total_ttc_cents, method, `Facture ${i.ref} — ${i.customer_name}`, i.ref, i.id, i.member_id, req.user!.id);
+    await run("UPDATE invoices SET status = 'paid' WHERE id = ?", i.id);
+    await run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open'", i.id);
   });
-  audit(req, 'invoice.paid', 'invoice', i.id);
+  await audit(req, 'invoice.paid', 'invoice', i.id);
   flash(res, 'success', 'Paiement enregistré.');
   res.redirect(`/factures/${i.id}`);
 });
 
-r.post('/:id/annuler', requirePerm('finance:write'), (req, res) => {
-  const i = loadInvoice(req);
+r.post('/:id/annuler', requirePerm('finance:write'), async (req, res) => {
+  const i = await loadInvoice(req);
   if (i.status === 'sent') {
-    run("UPDATE invoices SET status = 'cancelled' WHERE id = ?", i.id);
-    run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open'", i.id);
-    audit(req, 'invoice.cancelled', 'invoice', i.id);
+    await run("UPDATE invoices SET status = 'cancelled' WHERE id = ?", i.id);
+    await run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'invoice' AND ref_id = ? AND status = 'open'", i.id);
+    await audit(req, 'invoice.cancelled', 'invoice', i.id);
   }
   res.redirect(`/factures/${i.id}`);
 });
 
-r.post('/:id/supprimer', requirePerm('finance:write'), (req, res) => {
-  const i = loadInvoice(req);
+r.post('/:id/supprimer', requirePerm('finance:write'), async (req, res) => {
+  const i = await loadInvoice(req);
   if (i.status !== 'draft') throw new NotFoundError('Brouillon');
-  run('DELETE FROM invoices WHERE id = ?', i.id);
-  audit(req, 'invoice.deleted', 'invoice', i.id);
+  await run('DELETE FROM invoices WHERE id = ?', i.id);
+  await audit(req, 'invoice.deleted', 'invoice', i.id);
   flash(res, 'success', 'Brouillon supprimé.');
   res.redirect('/factures');
 });
 
-r.get('/:id/imprimer', requirePerm('finance:read'), (req, res) => {
-  const i = loadInvoice(req);
-  const lines = linesOf(i.id);
+r.get('/:id/imprimer', requirePerm('finance:read'), async (req, res) => {
+  const i = await loadInvoice(req);
+  const lines = await linesOf(i.id);
   const o = settings();
-  const pr = get<PaymentRequest>("SELECT * FROM payment_requests WHERE purpose = 'invoice' AND ref_id = ? ORDER BY id DESC LIMIT 1", i.id);
+  const pr = await get<PaymentRequest>("SELECT * FROM payment_requests WHERE purpose = 'invoice' AND ref_id = ? ORDER BY id DESC LIMIT 1", i.id);
   const byRate = new Map<number, number>();
   for (const l of lines) byRate.set(l.vat_rate, (byRate.get(l.vat_rate) ?? 0) + lineTotal(l));
   res.send(printPage(`Facture ${i.ref ?? 'brouillon'}`, html`<div class="doc">

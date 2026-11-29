@@ -16,13 +16,13 @@ import {
 
 const r = Router();
 
-const accounts = () => all<{ id: number; label: string }>('SELECT id, label FROM bank_accounts WHERE active = 1 ORDER BY id');
+const accounts = async () => await all<{ id: number; label: string }>('SELECT id, label FROM bank_accounts WHERE active = 1 ORDER BY id');
 const methodOptions = Object.entries(PAYMENT_METHODS).filter(([k]) => k !== 'stripe') as [string, string][];
 
 // ---------------------------------------------------------------------------
 // Liste des cotisations
 // ---------------------------------------------------------------------------
-r.get('/cotisations', requirePerm('members:read'), (req, res) => {
+r.get('/cotisations', requirePerm('members:read'), async (req, res) => {
   const year = qs(req.query.annee) || today().slice(0, 4);
   const type = toInt(req.query.type);
   const page = pageParam(req);
@@ -33,12 +33,12 @@ r.get('/cotisations', requirePerm('members:read'), (req, res) => {
     params.push(type);
   }
   const sql = `FROM subscriptions s JOIN members m ON m.id = s.member_id LEFT JOIN member_types t ON t.id = s.type_id LEFT JOIN payments p ON p.id = s.payment_id WHERE ${where.join(' AND ')}`;
-  const total = scalar(`SELECT COUNT(*) ${sql}`, ...params);
-  const sum = scalar(`SELECT COALESCE(SUM(s.amount_cents),0) ${sql}`, ...params);
-  const rows = all<{ id: number; member_id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; method: string | null; type_label: string | null; type_color: string | null } & Member>(
+  const total = await scalar(`SELECT COUNT(*) ${sql}`, ...params);
+  const sum = await scalar(`SELECT COALESCE(SUM(s.amount_cents),0) ${sql}`, ...params);
+  const rows = await all<{ id: number; member_id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; method: string | null; type_label: string | null; type_color: string | null } & Member>(
     `SELECT s.*, m.first_name, m.last_name, m.company, m.nature, m.ref, t.label AS type_label, t.color AS type_color, p.method ${sql} ORDER BY s.date_start DESC, s.id DESC LIMIT 50 OFFSET ?`,
     ...params, (page - 1) * 50);
-  const years = all<{ y: string }>('SELECT DISTINCT substr(date_start,1,4) AS y FROM subscriptions ORDER BY y DESC').map((x) => x.y);
+  const years = (await all<{ y: string }>('SELECT DISTINCT substr(date_start,1,4) AS y FROM subscriptions ORDER BY y DESC')).map((x) => x.y);
   if (!years.includes(year)) years.unshift(year);
 
   res.send(appPage(req, res, 'Cotisations', html`
@@ -48,7 +48,7 @@ r.get('/cotisations', requirePerm('members:read'), (req, res) => {
     })}
     <form class="filters" method="get">
       ${select('annee', years.map((y) => [y, y]), year, { autosubmit: true })}
-      ${select('type', activeTypes().map((t) => [t.id, t.label]), type || '', { empty: 'Tous les types', autosubmit: true })}
+      ${select('type', (await activeTypes()).map((t) => [t.id, t.label]), type || '', { empty: 'Tous les types', autosubmit: true })}
     </form>
     ${card('', rows.length ? html`<table class="table table-hover"><thead><tr><th>Adhérent</th><th>Type</th><th>Période</th><th>Règlement</th><th>Reçu</th><th class="right">Montant</th></tr></thead><tbody>
       ${rows.map((s) => html`<tr><td><a href="/adherents/${s.member_id}">${memberName(s)}</a><div class="muted small">${s.ref}</div></td>
@@ -63,9 +63,9 @@ r.get('/cotisations', requirePerm('members:read'), (req, res) => {
 // ---------------------------------------------------------------------------
 // Nouvelle cotisation
 // ---------------------------------------------------------------------------
-function subForm(req: Request, res: Response, m: Member | undefined, v: Record<string, string>, errors: Record<string, string> = {}): string {
-  const types = activeTypes();
-  const members = m ? [] : all<Member>("SELECT id, ref, first_name, last_name, company, nature FROM members WHERE status IN ('active','draft') ORDER BY last_name, first_name LIMIT 2000");
+async function subForm(req: Request, res: Response, m: Member | undefined, v: Record<string, string>, errors: Record<string, string> = {}): Promise<string> {
+  const types = await activeTypes();
+  const members = m ? [] : await all<Member>("SELECT id, ref, first_name, last_name, company, nature FROM members WHERE status IN ('active','draft') ORDER BY last_name, first_name LIMIT 2000");
   return appPage(req, res, 'Nouvelle cotisation', html`
     ${pageHeader('Enregistrer une cotisation', { crumbs: m ? [['Adhérents', '/adherents'], [memberName(m), `/adherents/${m.id}`]] : [['Cotisations', '/cotisations']] })}
     <form method="post" action="/cotisations/nouvelle" class="card card-body stack" novalidate>${csrf(req)}
@@ -79,7 +79,7 @@ function subForm(req: Request, res: Response, m: Member | undefined, v: Record<s
       <div class="grid-3">
         ${field('Montant', moneyInputField('amount', v.amount ?? '', true), { required: true, error: errors.amount })}
         ${field('Moyen de paiement', select('method', methodOptions, v.method ?? 'transfer'), { error: errors.method })}
-        ${field('Compte', select('account_id', accounts().map((a) => [a.id, a.label]), v.account_id), { error: errors.account_id })}
+        ${field('Compte', select('account_id', (await accounts()).map((a) => [a.id, a.label]), v.account_id), { error: errors.account_id })}
       </div>
       <div class="grid-2">
         ${field('Date du paiement', input('paid_on', v.paid_on ?? today(), { type: 'date' }), { error: errors.paid_on })}
@@ -92,22 +92,22 @@ function subForm(req: Request, res: Response, m: Member | undefined, v: Record<s
     </form>`);
 }
 
-r.get('/cotisations/nouvelle', requirePerm('finance:write'), (req, res) => {
-  const m = toInt(req.query.member) ? getMember(toInt(req.query.member)) : undefined;
-  const t: MemberType | undefined = m ? getType(m.type_id) : activeTypes()[0];
+r.get('/cotisations/nouvelle', requirePerm('finance:write'), async (req, res) => {
+  const m = toInt(req.query.member) ? await getMember(toInt(req.query.member)) : undefined;
+  const t: MemberType | undefined = m ? await getType(m.type_id) : (await activeTypes())[0];
   const period = t ? nextPeriod(m ?? { subscription_end: null }, t) : { start: today(), end: today() };
-  res.send(subForm(req, res, m, {
+  res.send(await subForm(req, res, m, {
     member_id: String(m?.id ?? ''), type_id: String(t?.id ?? ''), date_start: period.start, date_end: period.end, amount: moneyInput(t?.amount_cents ?? 0),
   }));
 });
 
-r.post('/cotisations/nouvelle', requirePerm('finance:write'), (req, res) => {
+r.post('/cotisations/nouvelle', requirePerm('finance:write'), async (req, res) => {
   const f = new Form(req.body);
   const memberId = f.int('member_id', { required: true });
-  const m = memberId ? getMember(memberId) : undefined;
+  const m = memberId ? await getMember(memberId) : undefined;
   if (!m) f.error('member_id', 'Adhérent introuvable.');
   const typeId = f.int('type_id', { required: true });
-  const t = typeId ? getType(typeId) : undefined;
+  const t = typeId ? await getType(typeId) : undefined;
   if (!t) f.error('type_id', 'Type invalide.');
   const start = f.date('date_start', { required: true });
   const end = f.date('date_end', { required: true });
@@ -115,49 +115,49 @@ r.post('/cotisations/nouvelle', requirePerm('finance:write'), (req, res) => {
   const amount = f.money('amount', { required: true });
   const method = f.oneOf('method', Object.keys(PAYMENT_METHODS)) ?? 'transfer';
   const accountId = f.int('account_id');
-  if (accountId && !get('SELECT 1 FROM bank_accounts WHERE id = ?', accountId)) f.error('account_id', 'Compte invalide.');
+  if (accountId && !await get('SELECT 1 FROM bank_accounts WHERE id = ?', accountId)) f.error('account_id', 'Compte invalide.');
   const paidOn = f.date('paid_on') ?? today();
-  if (!f.ok || !m || !t) return void res.status(400).send(subForm(req, res, m, f.body as Record<string, string>, f.errors));
+  if (!f.ok || !m || !t) return void res.status(400).send(await subForm(req, res, m, f.body as Record<string, string>, f.errors));
 
-  const { subscriptionId } = addSubscription({
+  const { subscriptionId } = await addSubscription({
     memberId: m.id, typeId: t.id, start: start!, end: end!, amountCents: amount!, userId: req.user!.id, note: f.text('note', { max: 500 }),
     payment: amount! > 0 ? { method, accountId: accountId ?? null, date: paidOn, reference: f.text('reference', { max: 100 }) } : null,
   });
-  if (f.bool('validate') && m.status === 'draft') setMemberStatus(m.id, 'active');
-  if (m.type_id !== t.id) run('UPDATE members SET type_id = ? WHERE id = ?', t.id, m.id);
+  if (f.bool('validate') && m.status === 'draft') await setMemberStatus(m.id, 'active');
+  if (m.type_id !== t.id) await run('UPDATE members SET type_id = ? WHERE id = ?', t.id, m.id);
   // Une éventuelle demande de paiement ouverte pour ce membre devient sans objet
-  run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'subscription' AND member_id = ? AND status = 'open'", m.id);
+  await run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'subscription' AND member_id = ? AND status = 'open'", m.id);
   if (f.bool('send_receipt') && m.email) {
     const s = settings();
-    queueEmail({
+    await queueEmail({
       to: m.email, subject: `Cotisation enregistrée — ${s.org_name}`, kind: 'receipt', memberId: m.id,
       text: `Bonjour ${m.first_name || memberName(m)},\n\nNous avons bien enregistré votre cotisation ${t.label} de ${eur(amount)} pour la période du ${fmtDate(start)} au ${fmtDate(end)}.\n\nMerci pour votre soutien !`,
     });
   }
-  audit(req, 'subscription.created', 'member', m.id, { subscription: subscriptionId, amount });
+  await audit(req, 'subscription.created', 'member', m.id, { subscription: subscriptionId, amount });
   flash(res, 'success', 'Cotisation enregistrée.');
   res.redirect(`/adherents/${m.id}`);
 });
 
-r.post('/cotisations/:id/supprimer', requirePerm('finance:write'), (req, res) => {
-  const s = get<{ id: number; member_id: number; payment_id: number | null; amount_cents: number }>('SELECT * FROM subscriptions WHERE id = ?', Number(req.params.id));
+r.post('/cotisations/:id/supprimer', requirePerm('finance:write'), async (req, res) => {
+  const s = await get<{ id: number; member_id: number; payment_id: number | null; amount_cents: number }>('SELECT * FROM subscriptions WHERE id = ?', Number(req.params.id));
   if (!s) throw new NotFoundError('Cotisation');
-  tx(() => {
-    run('DELETE FROM subscriptions WHERE id = ?', s.id);
-    if (s.payment_id) run('DELETE FROM payments WHERE id = ? AND reconciled = 0', s.payment_id);
-    refreshSubscriptionEnd(s.member_id);
+  await tx(async () => {
+    await run('DELETE FROM subscriptions WHERE id = ?', s.id);
+    if (s.payment_id) await run('DELETE FROM payments WHERE id = ? AND reconciled = 0', s.payment_id);
+    await refreshSubscriptionEnd(s.member_id);
   });
-  audit(req, 'subscription.deleted', 'member', s.member_id, { subscription: s.id, amount: s.amount_cents });
+  await audit(req, 'subscription.deleted', 'member', s.member_id, { subscription: s.id, amount: s.amount_cents });
   flash(res, 'success', 'Cotisation supprimée.');
   res.redirect(`/adherents/${s.member_id}`);
 });
 
 /** Reçu de cotisation imprimable. */
-export function subscriptionReceipt(id: number): string {
-  const s = get<{ id: number; member_id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; created_at: string; type_label: string | null; method: string | null; paid_on: string | null }>(
+export async function subscriptionReceipt(id: number): Promise<string> {
+  const s = await get<{ id: number; member_id: number; date_start: string; date_end: string; amount_cents: number; receipt_ref: string | null; created_at: string; type_label: string | null; method: string | null; paid_on: string | null }>(
     'SELECT s.*, t.label AS type_label, p.method, p.date AS paid_on FROM subscriptions s LEFT JOIN member_types t ON t.id = s.type_id LEFT JOIN payments p ON p.id = s.payment_id WHERE s.id = ?', id);
   if (!s) throw new NotFoundError('Cotisation');
-  const m = getMember(s.member_id)!;
+  const m = (await getMember(s.member_id))!;
   const o = settings();
   return printPage(`Reçu ${s.receipt_ref ?? ''}`, html`<div class="doc">
     <header class="doc-head"><div><h1>${o.org_name}</h1><p>${o.org_legal_form}${o.org_company_number ? ` · BCE ${o.org_company_number}` : ''}</p><p class="muted">${o.org_address}<br>${o.org_postal_code} ${o.org_city}</p></div>
@@ -172,19 +172,19 @@ export function subscriptionReceipt(id: number): string {
   </div>`);
 }
 
-r.get('/cotisations/:id/recu', requirePerm('members:read'), (req, res) => void res.send(subscriptionReceipt(Number(req.params.id))));
+r.get('/cotisations/:id/recu', requirePerm('members:read'), async (req, res) => void res.send(await subscriptionReceipt(Number(req.params.id))));
 
 // ---------------------------------------------------------------------------
 // Relances
 // ---------------------------------------------------------------------------
-r.get('/cotisations/relances', requirePerm('members:read'), (req, res) => {
+r.get('/cotisations/relances', requirePerm('members:read'), async (req, res) => {
   const s = settings();
   const t = today();
-  const due = all<Member & { type_label: string; amount_cents: number }>(
+  const due = await all<Member & { type_label: string; amount_cents: number }>(
     `SELECT m.*, mt.label AS type_label, mt.amount_cents FROM members m JOIN member_types mt ON mt.id = m.type_id
      WHERE m.status = 'active' AND mt.subscription_required = 1 AND (m.subscription_end IS NULL OR m.subscription_end <= ?)
      ORDER BY m.subscription_end IS NULL, m.subscription_end LIMIT 300`, addDays(t, 30));
-  const recent = all<{ to_email: string; subject: string; created_at: string; status: string; member_id: number }>(
+  const recent = await all<{ to_email: string; subject: string; created_at: string; status: string; member_id: number }>(
     "SELECT to_email, subject, created_at, status, member_id FROM email_outbox WHERE kind = 'reminder' ORDER BY id DESC LIMIT 20");
   res.send(appPage(req, res, 'Relances', html`
     ${pageHeader('Relances de cotisation', {
@@ -206,9 +206,9 @@ r.get('/cotisations/relances', requirePerm('members:read'), (req, res) => {
     </div>`));
 });
 
-r.post('/cotisations/relances/lancer', requirePerm('mailing:send'), (req, res) => {
-  const n = runReminders(true);
-  audit(req, 'reminders.manual_run', 'member', null, { sent: n });
+r.post('/cotisations/relances/lancer', requirePerm('mailing:send'), async (req, res) => {
+  const n = await runReminders(true);
+  await audit(req, 'reminders.manual_run', 'member', null, { sent: n });
   flash(res, 'success', n ? `${n} relance(s) envoyée(s).` : 'Aucune nouvelle relance à envoyer.');
   res.redirect('/cotisations/relances');
 });
@@ -216,8 +216,8 @@ r.post('/cotisations/relances/lancer', requirePerm('mailing:send'), (req, res) =
 // ---------------------------------------------------------------------------
 // Types d'adhérent
 // ---------------------------------------------------------------------------
-r.get('/types', requirePerm('members:read'), (req, res) => {
-  const types = all<MemberType & { n: number }>(`SELECT t.*, (SELECT COUNT(*) FROM members m WHERE m.type_id = t.id AND m.status = 'active') AS n FROM member_types t ORDER BY t.active DESC, t.label`);
+r.get('/types', requirePerm('members:read'), async (req, res) => {
+  const types = await all<MemberType & { n: number }>(`SELECT t.*, (SELECT COUNT(*) FROM members m WHERE m.type_id = t.id AND m.status = 'active') AS n FROM member_types t ORDER BY t.active DESC, t.label`);
   const w = can(req.user, 'settings');
   res.send(appPage(req, res, "Types d'adhérent", html`
     ${pageHeader("Types d'adhérent", { subtitle: 'Catégories d’adhésion : montant, durée, droit de vote, ouverture au public.', actions: w ? btn('Nouveau type', '/types/nouveau', { icon: 'plus', tone: 'primary' }) : '' })}
@@ -273,39 +273,39 @@ function parseType(f: Form) {
   };
 }
 
-r.get('/types/nouveau', requirePerm('settings'), (req, res) => void res.send(typeForm(req, res, {})));
-r.post('/types/nouveau', requirePerm('settings'), (req, res) => {
+r.get('/types/nouveau', requirePerm('settings'), async (req, res) => void res.send(await typeForm(req, res, {})));
+r.post('/types/nouveau', requirePerm('settings'), async (req, res) => {
   const f = new Form(req.body);
   const t = parseType(f);
-  if (!f.ok) return void res.status(400).send(typeForm(req, res, t as Partial<MemberType>, f.errors));
-  const id = run(
+  if (!f.ok) return void res.status(400).send(await typeForm(req, res, t as Partial<MemberType>, f.errors));
+  const id = (await run(
     `INSERT INTO member_types (label, description, color, nature, amount_cents, duration_months, subscription_required, free_amount, vote, public_signup, auto_validate)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     t.label, t.description, t.color, t.nature, t.amount_cents, t.duration_months, t.subscription_required, t.free_amount, t.vote, t.public_signup, t.auto_validate,
-  ).id;
-  audit(req, 'member_type.created', 'member_type', id);
+  )).id;
+  await audit(req, 'member_type.created', 'member_type', id);
   flash(res, 'success', 'Type créé.');
   res.redirect('/types');
 });
 
-r.get('/types/:id', requirePerm('settings'), (req, res) => {
-  const t = getType(Number(req.params.id));
+r.get('/types/:id', requirePerm('settings'), async (req, res) => {
+  const t = await getType(Number(req.params.id));
   if (!t) throw new NotFoundError('Type');
-  res.send(typeForm(req, res, t));
+  res.send(await typeForm(req, res, t));
 });
 
-r.post('/types/:id', requirePerm('settings'), (req, res) => {
-  const existing = getType(Number(req.params.id));
+r.post('/types/:id', requirePerm('settings'), async (req, res) => {
+  const existing = await getType(Number(req.params.id));
   if (!existing) throw new NotFoundError('Type');
   const f = new Form(req.body);
   const t = parseType(f);
-  if (!f.ok) return void res.status(400).send(typeForm(req, res, { ...t, id: existing.id } as Partial<MemberType>, f.errors));
-  run(
+  if (!f.ok) return void res.status(400).send(await typeForm(req, res, { ...t, id: existing.id } as Partial<MemberType>, f.errors));
+  await run(
     `UPDATE member_types SET label = ?, description = ?, color = ?, nature = ?, amount_cents = ?, duration_months = ?, subscription_required = ?, free_amount = ?,
       vote = ?, public_signup = ?, auto_validate = ?, active = ? WHERE id = ?`,
     t.label, t.description, t.color, t.nature, t.amount_cents, t.duration_months, t.subscription_required, t.free_amount, t.vote, t.public_signup, t.auto_validate, t.active, existing.id,
   );
-  audit(req, 'member_type.updated', 'member_type', existing.id);
+  await audit(req, 'member_type.updated', 'member_type', existing.id);
   flash(res, 'success', 'Type mis à jour.');
   res.redirect('/types');
 });

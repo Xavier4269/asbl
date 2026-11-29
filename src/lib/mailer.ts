@@ -26,17 +26,13 @@ export function signature(): string {
 }
 
 /** Met un e-mail en file d'attente (envoyé par le processus de fond). */
-export function queueEmail(m: { to: string; subject: string; text: string; kind?: string; memberId?: number | null; mailingId?: number | null }): void {
-  run(
+export async function queueEmail(m: { to: string; subject: string; text: string; kind?: string; memberId?: number | null; mailingId?: number | null }): Promise<void> {
+  await run(
     'INSERT INTO email_outbox (to_email, subject, body_text, kind, member_id, mailing_id) VALUES (?, ?, ?, ?, ?, ?)',
     m.to.trim().toLowerCase(), oneLine(m.subject), m.text + signature(), m.kind ?? 'system', m.memberId ?? null, m.mailingId ?? null,
   );
-  scheduled ??= setTimeout(() => {
-    scheduled = null;
-    void processOutbox();
-  }, 200);
+  // Envoi déclenché à la fin de chaque requête POST (app.ts) et par la tâche planifiée.
 }
-let scheduled: NodeJS.Timeout | null = null;
 
 /** Remplace {{variable}} par des valeurs (texte brut). */
 export function renderTemplate(tpl: string, vars: Record<string, string>): string {
@@ -53,21 +49,21 @@ export async function processOutbox(): Promise<void> {
   try {
     let lastId = 0;
     for (let batch = 0; batch < 40; batch++) {
-      const rows = all<OutRow>("SELECT id, to_email, subject, body_text, attempts FROM email_outbox WHERE status = 'queued' AND id > ? ORDER BY id LIMIT 50", lastId);
+      const rows = await all<OutRow>("SELECT id, to_email, subject, body_text, attempts FROM email_outbox WHERE status = 'queued' AND id > ? ORDER BY id LIMIT 50", lastId);
       if (!rows.length) break;
       lastId = rows[rows.length - 1].id;
       const t = transport();
       for (const r of rows) {
         if (!t) {
-          run("UPDATE email_outbox SET status = 'logged', sent_at = ? WHERE id = ?", sqlNow(), r.id);
+          await run("UPDATE email_outbox SET status = 'logged', sent_at = ? WHERE id = ?", sqlNow(), r.id);
           continue;
         }
         try {
           await t.sendMail({ from: config.mailFrom, to: r.to_email, subject: r.subject, text: r.body_text, replyTo: setting('org_email') || undefined });
-          run("UPDATE email_outbox SET status = 'sent', sent_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?", sqlNow(), r.id);
+          await run("UPDATE email_outbox SET status = 'sent', sent_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?", sqlNow(), r.id);
         } catch (err) {
           const failed = r.attempts + 1 >= 5;
-          run('UPDATE email_outbox SET attempts = attempts + 1, error = ?, status = ? WHERE id = ?', String((err as Error).message).slice(0, 500), failed ? 'failed' : 'queued', r.id);
+          await run('UPDATE email_outbox SET attempts = attempts + 1, error = ?, status = ? WHERE id = ?', String((err as Error).message).slice(0, 500), failed ? 'failed' : 'queued', r.id);
         }
       }
     }

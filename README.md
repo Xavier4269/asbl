@@ -2,19 +2,53 @@
 
 Application web sécurisée de gestion d'association, inspirée du module « Adhérents » de Dolibarr et de l'ergonomie des outils SaaS modernes. Pensée pour les ASBL belges (communication structurée, registre des membres du CSA, attestations fiscales 281.71), elle convient aussi aux autres associations.
 
-## Démarrage rapide
+## Déploiement : Vercel + Supabase
 
-Prérequis : **Node.js 24 ou plus récent**. Aucune base de données à installer : SQLite est intégré à Node.
+1. **Supabase** : créez un projet (région Europe, par exemple Francfort). Rien à coller dans l'éditeur SQL : les tables sont créées automatiquement au premier déploiement. Le script se trouve dans [supabase/migrations/0001_init.sql](supabase/migrations/0001_init.sql) si vous préférez le lancer vous-même.
+2. **Vercel** : importez le dépôt GitHub, puis renseignez les variables d'environnement décrites dans [.env.example](.env.example) :
+   - `DATABASE_URL` : chaîne « Transaction pooler » (port 6543) ;
+   - `SUPABASE_URL` et `SUPABASE_SERVICE_ROLE_KEY` : stockage des documents ;
+   - `SECRET_KEY` et `CRON_SECRET` : à générer ;
+   - SMTP et Stripe : facultatifs.
+3. **Déployez.** Le build exécute `npm run migrate` (migrations automatiques), puis compile l'application.
+4. **Créez le premier administrateur** depuis votre PC, avec la même `DATABASE_URL` dans `.env` :
+   ```powershell
+   npm run create-admin -- vous@votre-asbl.be "Prénom Nom"
+   ```
+   La commande affiche un lien d'activation pour choisir le mot de passe. La double authentification est obligatoire par défaut pour les gestionnaires.
+
+**Migrations automatiques.** Toute évolution du schéma s'ajoute dans un nouveau fichier `supabase/migrations/0002_….sql`, sans jamais modifier un fichier déjà appliqué. Les migrations sont appliquées dans l'ordre, une seule fois, chacune dans une transaction, et suivies dans la table `schema_migrations`. Un verrou empêche deux déploiements simultanés de migrer en même temps.
+
+**Tâche planifiée.** Vercel Cron appelle `/taches/quotidiennes` chaque matin : relances de cotisation, envoi des e-mails en attente, nettoyage des sessions. Les e-mails sont aussi envoyés juste après chaque action.
+
+**Traçabilité.** La table `data_history` enregistre automatiquement, par déclencheur Postgres, chaque création, modification et suppression : utilisateur, valeur avant et valeur après. Elle se consulte dans Journal d'audit › Historique des données. Avec `audit_log`, elle est en ajout seul : la base refuse toute modification ou suppression. Une facture validée ne peut plus être modifiée ni supprimée.
+
+## Développement local
+
+Prérequis : **Node.js 24 ou plus récent**. Une base Postgres locale est fournie (PGlite, rien à installer) ; vous pouvez aussi pointer `DATABASE_URL` vers un projet Supabase de test.
 
 ```powershell
 npm install
+npm run db:local  # terminal 1 : Postgres local sur le port 5433
+```
+
+Dans un second terminal, avec `.env` contenant `DATABASE_URL=postgres://postgres@127.0.0.1:5433/postgres` et `DATABASE_POOL_MAX=1` :
+
+```powershell
+npm run migrate
+```
+
+```powershell
 npm run seed      # données de démonstration (facultatif)
+```
+
+```powershell
 npm start         # http://localhost:3000
 ```
 
 Comptes de démonstration créés par `npm run seed` : `demo@socius.test` (administrateur), `tresorier@socius.test`, `secretaire@socius.test`. Le mot de passe est défini dans [src/db/seed.ts](src/db/seed.ts) (variable `DEMO_PASSWORD`).
 
-Pour une vraie installation (sans données de démonstration) :
+Pour une installation sans données de démonstration :
 
 ```powershell
 npm run create-admin -- vous@votre-asbl.be "Prénom Nom"
@@ -59,13 +93,13 @@ La commande affiche un lien d'activation pour choisir le mot de passe.
 - **Traçabilité** : journal d'audit des connexions, modifications, exports et accès aux données sensibles.
 - **Exports** : neutralisation des formules dans les CSV (injection CSV).
 
-## Mise en production
+## Mise en production hors Vercel (serveur classique)
 
 1. Copiez `.env.example` en `.env`, puis renseignez `NODE_ENV=production`, `BASE_URL=https://…` et une `SECRET_KEY` aléatoire (la commande pour la générer figure dans le fichier).
 2. Placez l'application derrière un reverse proxy HTTPS (Caddy, nginx) avec `TRUST_PROXY=1`.
 3. Configurez SMTP pour l'envoi réel des e-mails (sans SMTP, ils restent dans le journal).
 4. Stripe (facultatif) : renseignez `STRIPE_SECRET_KEY` et `STRIPE_WEBHOOK_SECRET`, puis déclarez le webhook `https://votre-domaine/webhooks/stripe`.
-5. Planifiez `npm run backup` chaque jour et **sauvegardez `SECRET_KEY` séparément** : sans elle, les données chiffrées sont illisibles.
+5. Les sauvegardes sont assurées par Supabase (Database › Backups). **Sauvegardez `SECRET_KEY` séparément** : sans elle, les données chiffrées sont illisibles.
 6. Activez « 2FA obligatoire pour les gestionnaires » dans Paramètres › Sécurité.
 
 ## Développement
@@ -76,7 +110,7 @@ npm run typecheck  # vérification TypeScript
 npm test           # tests unitaires
 ```
 
-Architecture : Node.js (TypeScript exécuté nativement), Express 5 et SQLite intégré (`node:sqlite`). Le rendu se fait côté serveur, sans framework front-end. Seules quatre dépendances sont utilisées à l'exécution (express, multer, nodemailer, qrcode).
+Architecture : Node.js (TypeScript), Express 5 et PostgreSQL (Supabase) via `postgres`. Le rendu se fait côté serveur, sans framework front-end. Sur Vercel, l'application compilée (`dist/`) est servie par une seule fonction (`api/index.js`).
 
 ```
 src/

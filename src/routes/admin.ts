@@ -1,8 +1,7 @@
 import { Router, type Request, type Response } from 'express';
-import { existsSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { config, smtpEnabled, stripeEnabled } from '../config.ts';
-import { all, db, get, run, scalar, setSetting, settings } from '../db/index.ts';
+import { all, get, run, scalar, setSetting, settings } from '../db/index.ts';
 import { audit, flash, NotFoundError, rateLimited, requirePerm, revokeUserSessions, ROLE_LABELS, type Role } from '../lib/auth.ts';
 import { formatCompanyNumber, isValidCompanyNumber, isValidIban, normalizeIban } from '../lib/belgium.ts';
 import { sendCsv } from '../lib/csv.ts';
@@ -20,10 +19,10 @@ const r = Router();
 // ---------------------------------------------------------------------------
 // Paramètres
 // ---------------------------------------------------------------------------
-function settingsPage(req: Request, res: Response, errors: Record<string, string> = {}): string {
+async function settingsPage(req: Request, res: Response, errors: Record<string, string> = {}): Promise<string> {
   const s = settings();
-  const tags = all<{ id: number; label: string; color: string; n: number }>('SELECT t.*, (SELECT COUNT(*) FROM member_tags mt WHERE mt.tag_id = t.id) AS n FROM tags t ORDER BY label');
-  const cfs = all<{ id: number; key: string; label: string; type: string; required: number; public_form: number; active: number; options: string | null }>('SELECT * FROM custom_fields ORDER BY position, id');
+  const tags = await all<{ id: number; label: string; color: string; n: number }>('SELECT t.*, (SELECT COUNT(*) FROM member_tags mt WHERE mt.tag_id = t.id) AS n FROM tags t ORDER BY label');
+  const cfs = await all<{ id: number; key: string; label: string; type: string; required: number; public_form: number; active: number; options: string | null }>('SELECT * FROM custom_fields ORDER BY position, id');
   const sv = (k: string) => s[k];
   return appPage(req, res, 'Paramètres', html`
     ${pageHeader('Paramètres', { subtitle: 'Identité de l’association, adhésions, sécurité et intégrations.' })}
@@ -93,12 +92,12 @@ function settingsPage(req: Request, res: Response, errors: Record<string, string
         <dt>Webhook Stripe</dt><dd><code class="small">${config.baseUrl}/webhooks/stripe</code><br><span class="muted small">Événements : checkout.session.completed, checkout.session.async_payment_succeeded</span></dd>
         <dt>Pages publiques</dt><dd><a href="/adhesion" target="_blank">/adhesion</a> · <a href="/agenda" target="_blank">/agenda</a> · <a href="/soutenir" target="_blank">/soutenir</a> · <a href="/annuaire" target="_blank">/annuaire</a> · <a href="/espace" target="_blank">/espace</a></dd>
       </dl><p class="muted small">Les clés Stripe et SMTP se configurent dans le fichier <code>.env</code> du serveur (jamais via l’interface) pour limiter leur exposition.</p>`)}
-      ${card('Sauvegarde', html`<p>Téléchargez une copie complète et cohérente de la base de données. Les données sensibles y restent chiffrées : conservez aussi la clé <code>SECRET_KEY</code> en lieu sûr, séparément.</p>
-        <form method="post" action="/parametres/sauvegarde" class="row-form">${csrf(req)}${input('password', '', { type: 'password', required: true, autocomplete: 'current-password', placeholder: 'Votre mot de passe' })}<button class="btn btn-secondary" type="submit">Télécharger la sauvegarde</button></form>`)}
+      ${card('Sauvegarde', html`<p>La base est sauvegardée automatiquement chaque jour par Supabase (Database › Backups). Vous pouvez aussi télécharger un export complet au format JSON. Les données sensibles y restent chiffrées : conservez la clé <code>SECRET_KEY</code> en lieu sûr, séparément.</p>
+        <form method="post" action="/parametres/sauvegarde" class="row-form">${csrf(req)}${input('password', '', { type: 'password', required: true, autocomplete: 'current-password', placeholder: 'Votre mot de passe' })}<button class="btn btn-secondary" type="submit">Télécharger l’export</button></form>`)}
     </div>`);
 }
 
-r.get('/parametres', requirePerm('settings'), (req, res) => void res.send(settingsPage(req, res)));
+r.get('/parametres', requirePerm('settings'), async (req, res) => void res.send(await settingsPage(req, res)));
 
 const TEXT_KEYS: Record<string, number> = {
   org_name: 120, org_legal_form: 40, org_address: 200, org_postal_code: 12, org_city: 100, org_phone: 30, org_website: 200, org_bic: 11,
@@ -106,7 +105,7 @@ const TEXT_KEYS: Record<string, number> = {
 };
 const BOOL_KEYS = ['org_tax_approved', 'reminders_enabled', 'public_signup_enabled', 'public_directory_enabled', 'enforce_staff_2fa'];
 
-r.post('/parametres', requirePerm('settings'), (req, res) => {
+r.post('/parametres', requirePerm('settings'), async (req, res) => {
   const f = new Form(req.body);
   const values: Record<string, string> = {};
   for (const [k, max] of Object.entries(TEXT_KEYS)) values[k] = f.text(k, { max, required: k === 'org_name' }) ?? '';
@@ -129,32 +128,32 @@ r.post('/parametres', requirePerm('settings'), (req, res) => {
   values.gdpr_retention_years = String(f.int('gdpr_retention_years', { min: 1, max: 30 }) ?? 7);
   values.invoice_due_days = String(f.int('invoice_due_days', { min: 0, max: 120 }) ?? 30);
   for (const k of BOOL_KEYS) values[k] = f.bool(k) ? '1' : '0';
-  if (!f.ok) return void res.status(400).send(settingsPage(req, res, f.errors));
+  if (!f.ok) return void res.status(400).send(await settingsPage(req, res, f.errors));
   const before = settings();
   const changed = Object.keys(values).filter((k) => before[k] !== values[k]);
-  for (const [k, v] of Object.entries(values)) setSetting(k, v);
-  audit(req, 'settings.updated', 'settings', null, { keys: changed });
+  for (const [k, v] of Object.entries(values)) await setSetting(k, v);
+  await audit(req, 'settings.updated', 'settings', null, { keys: changed });
   flash(res, 'success', 'Paramètres enregistrés.');
   res.redirect('/parametres');
 });
 
-r.post('/parametres/tags', requirePerm('settings'), (req, res) => {
+r.post('/parametres/tags', requirePerm('settings'), async (req, res) => {
   const f = new Form(req.body);
   const label = f.text('label', { required: true, max: 40 });
   if (label) {
-    run('INSERT OR IGNORE INTO tags (label, color) VALUES (?, ?)', label, f.color('color', '#64748b'));
-    audit(req, 'tag.created', 'tag', null, { label });
+    await run('INSERT INTO tags (label, color) VALUES (?, ?) ON CONFLICT DO NOTHING', label, f.color('color', '#64748b'));
+    await audit(req, 'tag.created', 'tag', null, { label });
   }
   res.redirect('/parametres');
 });
 
-r.post('/parametres/tags/:id/supprimer', requirePerm('settings'), (req, res) => {
-  run('DELETE FROM tags WHERE id = ?', Number(req.params.id));
-  audit(req, 'tag.deleted', 'tag', Number(req.params.id));
+r.post('/parametres/tags/:id/supprimer', requirePerm('settings'), async (req, res) => {
+  await run('DELETE FROM tags WHERE id = ?', Number(req.params.id));
+  await audit(req, 'tag.deleted', 'tag', Number(req.params.id));
   res.redirect('/parametres');
 });
 
-r.post('/parametres/champs', requirePerm('settings'), (req, res) => {
+r.post('/parametres/champs', requirePerm('settings'), async (req, res) => {
   const f = new Form(req.body);
   const label = f.text('label', { required: true, max: 80 });
   const type = f.oneOf('type', ['text', 'textarea', 'number', 'date', 'select', 'checkbox'] as const) ?? 'text';
@@ -164,44 +163,54 @@ r.post('/parametres/champs', requirePerm('settings'), (req, res) => {
     return void res.redirect('/parametres');
   }
   let key = label.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30) || 'champ';
-  while (get('SELECT 1 FROM custom_fields WHERE key = ?', key)) key = `${key}_${randomToken(2).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-  run('INSERT INTO custom_fields (key, label, type, options, required, public_form, position) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM custom_fields))',
+  while (await get('SELECT 1 FROM custom_fields WHERE key = ?', key)) key = `${key}_${randomToken(2).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  await run('INSERT INTO custom_fields (key, label, type, options, required, public_form, position) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM custom_fields))',
     key, label, type, options, f.bool('required'), f.bool('public_form'));
-  audit(req, 'custom_field.created', 'custom_field', null, { key });
+  await audit(req, 'custom_field.created', 'custom_field', null, { key });
   flash(res, 'success', 'Champ ajouté aux fiches adhérents.');
   res.redirect('/parametres');
 });
 
-r.post('/parametres/champs/:id/basculer', requirePerm('settings'), (req, res) => {
-  run('UPDATE custom_fields SET active = 1 - active WHERE id = ?', Number(req.params.id));
-  audit(req, 'custom_field.toggled', 'custom_field', Number(req.params.id));
+r.post('/parametres/champs/:id/basculer', requirePerm('settings'), async (req, res) => {
+  await run('UPDATE custom_fields SET active = 1 - active WHERE id = ?', Number(req.params.id));
+  await audit(req, 'custom_field.toggled', 'custom_field', Number(req.params.id));
   res.redirect('/parametres');
 });
 
 r.post('/parametres/sauvegarde', requirePerm('settings'), async (req, res) => {
-  const row = get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', req.user!.id);
-  if (rateLimited(`backup:${req.user!.id}`, 5, 3600_000) || !(await verifyPassword(new Form(req.body).raw('password'), row?.password_hash))) {
-    audit(req, 'backup.denied', 'settings', null);
+  const row = await get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', req.user!.id);
+  if (await rateLimited(`backup:${req.user!.id}`, 5, 3600_000) || !(await verifyPassword(new Form(req.body).raw('password'), row?.password_hash))) {
+    await audit(req, 'backup.denied', 'settings', null);
     flash(res, 'error', 'Mot de passe incorrect.');
     return void res.redirect('/parametres');
   }
-  const file = path.join(config.dataDir, `backup-${Date.now()}-${randomToken(6)}.db`);
-  db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
-  audit(req, 'backup.downloaded', 'settings', null);
-  res.download(file, `socius-sauvegarde-${today()}.db`, () => {
-    if (existsSync(file)) unlinkSync(file);
-  });
+  // Export JSON complet (portabilité). Les sauvegardes physiques sont assurées par Supabase.
+  const out: Record<string, unknown[]> = {};
+  for (const t of EXPORT_TABLES) out[t] = await all(`SELECT * FROM ${t} ORDER BY 1`);
+  for (const u of out.users as { password_hash?: unknown; totp_secret_enc?: unknown }[]) {
+    delete u.password_hash;
+    delete u.totp_secret_enc;
+  }
+  await audit(req, 'backup.downloaded', 'settings', null);
+  res.setHeader('Content-Disposition', `attachment; filename="socius-export-${today()}.json"`);
+  res.json({ exported_at: new Date().toISOString(), note: 'Les champs *_enc restent chiffrés (clé SECRET_KEY).', tables: out });
 });
+
+const EXPORT_TABLES = [
+  'settings', 'member_types', 'members', 'tags', 'member_tags', 'custom_fields', 'users', 'bank_accounts', 'payments', 'subscriptions',
+  'payment_requests', 'donations', 'events', 'event_registrations', 'invoices', 'invoice_lines', 'expenses', 'stock_items', 'stock_moves',
+  'documents', 'mailings', 'email_outbox', 'audit_log',
+];
 
 // ---------------------------------------------------------------------------
 // Utilisateurs (gestionnaires)
 // ---------------------------------------------------------------------------
 const STAFF_ROLES: Role[] = ['admin', 'tresorier', 'secretaire', 'lecteur'];
 
-r.get('/utilisateurs', requirePerm('users'), (req, res) => {
-  const users = all<{ id: number; email: string; name: string; role: Role; active: number; totp_enabled: number; last_login_at: string | null; password_hash: string | null; locked_until: string | null }>(
+r.get('/utilisateurs', requirePerm('users'), async (req, res) => {
+  const users = await all<{ id: number; email: string; name: string; role: Role; active: number; totp_enabled: number; last_login_at: string | null; password_hash: string | null; locked_until: string | null }>(
     "SELECT * FROM users WHERE role <> 'membre' ORDER BY active DESC, name");
-  const members = scalar("SELECT COUNT(*) FROM users WHERE role = 'membre' AND password_hash IS NOT NULL");
+  const members = await scalar("SELECT COUNT(*) FROM users WHERE role = 'membre' AND password_hash IS NOT NULL");
   res.send(appPage(req, res, 'Utilisateurs', html`
     ${pageHeader('Utilisateurs', { subtitle: `Comptes des gestionnaires (${num(members)} membres ont par ailleurs activé leur espace membre).` })}
     <div class="grid-2-1">
@@ -225,7 +234,7 @@ r.get('/utilisateurs', requirePerm('users'), (req, res) => {
     </div>`));
 });
 
-r.post('/utilisateurs', requirePerm('users'), (req, res) => {
+r.post('/utilisateurs', requirePerm('users'), async (req, res) => {
   const f = new Form(req.body);
   const name = f.text('name', { required: true, max: 100 });
   const email = f.email('email', { required: true });
@@ -234,71 +243,71 @@ r.post('/utilisateurs', requirePerm('users'), (req, res) => {
     flash(res, 'error', Object.values(f.errors)[0]);
     return void res.redirect('/utilisateurs');
   }
-  if (get('SELECT 1 FROM users WHERE email = ?', email)) {
+  if (await get('SELECT 1 FROM users WHERE email = ?', email)) {
     flash(res, 'error', 'Un compte existe déjà avec cette adresse.');
     return void res.redirect('/utilisateurs');
   }
-  const id = run('INSERT INTO users (email, name, role) VALUES (?, ?, ?)', email, name, role).id;
-  sendInvite(id, email!, name!);
-  audit(req, 'user.invited', 'user', id, { role });
+  const id = (await run('INSERT INTO users (email, name, role) VALUES (?, ?, ?)', email, name, role)).id;
+  await sendInvite(id, email!, name!);
+  await audit(req, 'user.invited', 'user', id, { role });
   flash(res, 'success', 'Invitation envoyée.');
   res.redirect('/utilisateurs');
 });
 
-function sendInvite(id: number, email: string, name: string): void {
-  const link = issueUserToken(id, 'invite');
-  queueEmail({ to: email, subject: `Invitation — ${settings().org_name}`, kind: 'security',
+async function sendInvite(id: number, email: string, name: string): Promise<void> {
+  const link = await issueUserToken(id, 'invite');
+  await queueEmail({ to: email, subject: `Invitation — ${settings().org_name}`, kind: 'security',
     text: `Bonjour ${name},\n\nVous êtes invité(e) à rejoindre l'espace de gestion de ${settings().org_name}.\nChoisissez votre mot de passe (lien valable 7 jours) :\n${link}\n\nNous vous recommandons d'activer la double authentification dès votre première connexion.` });
 }
 
-const loadStaff = (req: Request) => {
-  const u = get<{ id: number; email: string; name: string; role: Role; active: number }>("SELECT * FROM users WHERE id = ? AND role <> 'membre'", Number(req.params.id));
+const loadStaff = async (req: Request) => {
+  const u = await get<{ id: number; email: string; name: string; role: Role; active: number }>("SELECT * FROM users WHERE id = ? AND role <> 'membre'", Number(req.params.id));
   if (!u || u.id === req.user!.id) throw new NotFoundError('Utilisateur');
   return u;
 };
 
-const adminsLeft = (exceptId: number) => scalar("SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1 AND id <> ?", exceptId);
+const adminsLeft = async (exceptId: number) => await scalar("SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1 AND id <> ?", exceptId);
 
-r.post('/utilisateurs/:id/role', requirePerm('users'), (req, res) => {
-  const u = loadStaff(req);
+r.post('/utilisateurs/:id/role', requirePerm('users'), async (req, res) => {
+  const u = await loadStaff(req);
   const role = new Form(req.body).oneOf('role', STAFF_ROLES);
   if (role && role !== u.role) {
-    if (u.role === 'admin' && !adminsLeft(u.id)) flash(res, 'error', 'Il doit rester au moins un administrateur.');
+    if (u.role === 'admin' && !await adminsLeft(u.id)) flash(res, 'error', 'Il doit rester au moins un administrateur.');
     else {
-      run('UPDATE users SET role = ? WHERE id = ?', role, u.id);
-      revokeUserSessions(u.id);
-      audit(req, 'user.role_changed', 'user', u.id, { from: u.role, to: role });
+      await run('UPDATE users SET role = ? WHERE id = ?', role, u.id);
+      await revokeUserSessions(u.id);
+      await audit(req, 'user.role_changed', 'user', u.id, { from: u.role, to: role });
       flash(res, 'success', 'Rôle modifié.');
     }
   }
   res.redirect('/utilisateurs');
 });
 
-r.post('/utilisateurs/:id/actif', requirePerm('users'), (req, res) => {
-  const u = loadStaff(req);
-  if (u.active && u.role === 'admin' && !adminsLeft(u.id)) {
+r.post('/utilisateurs/:id/actif', requirePerm('users'), async (req, res) => {
+  const u = await loadStaff(req);
+  if (u.active && u.role === 'admin' && !await adminsLeft(u.id)) {
     flash(res, 'error', 'Il doit rester au moins un administrateur actif.');
     return void res.redirect('/utilisateurs');
   }
-  run('UPDATE users SET active = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', u.active ? 0 : 1, u.id);
-  if (u.active) revokeUserSessions(u.id);
-  audit(req, u.active ? 'user.deactivated' : 'user.reactivated', 'user', u.id);
+  await run('UPDATE users SET active = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', u.active ? 0 : 1, u.id);
+  if (u.active) await revokeUserSessions(u.id);
+  await audit(req, u.active ? 'user.deactivated' : 'user.reactivated', 'user', u.id);
   res.redirect('/utilisateurs');
 });
 
-r.post('/utilisateurs/:id/reset-2fa', requirePerm('users'), (req, res) => {
-  const u = loadStaff(req);
-  run('UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL, totp_last_step = 0 WHERE id = ?', u.id);
-  revokeUserSessions(u.id);
-  audit(req, 'user.mfa_reset', 'user', u.id);
+r.post('/utilisateurs/:id/reset-2fa', requirePerm('users'), async (req, res) => {
+  const u = await loadStaff(req);
+  await run('UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL, totp_last_step = 0 WHERE id = ?', u.id);
+  await revokeUserSessions(u.id);
+  await audit(req, 'user.mfa_reset', 'user', u.id);
   flash(res, 'success', 'Double authentification réinitialisée.');
   res.redirect('/utilisateurs');
 });
 
-r.post('/utilisateurs/:id/reinviter', requirePerm('users'), (req, res) => {
-  const u = loadStaff(req);
-  sendInvite(u.id, u.email, u.name);
-  audit(req, 'user.reinvited', 'user', u.id);
+r.post('/utilisateurs/:id/reinviter', requirePerm('users'), async (req, res) => {
+  const u = await loadStaff(req);
+  await sendInvite(u.id, u.email, u.name);
+  await audit(req, 'user.reinvited', 'user', u.id);
   flash(res, 'success', 'Invitation renvoyée.');
   res.redirect('/utilisateurs');
 });
@@ -306,18 +315,18 @@ r.post('/utilisateurs/:id/reinviter', requirePerm('users'), (req, res) => {
 // ---------------------------------------------------------------------------
 // Journal d'audit
 // ---------------------------------------------------------------------------
-r.get('/audit', requirePerm('audit'), (req, res) => {
+r.get('/audit', requirePerm('audit'), async (req, res) => {
   const q = qs(req.query.q);
   const page = pageParam(req);
-  const where = q ? 'WHERE action LIKE ? OR user_label LIKE ? OR ip LIKE ? OR entity LIKE ?' : "WHERE ? = ''";
+  const where = q ? 'WHERE action ILIKE ? OR user_label ILIKE ? OR ip ILIKE ? OR entity ILIKE ?' : "WHERE ? = ''";
   const params = q ? [`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`] : [''];
   if (req.query.format === 'csv') {
-    const rows = all<{ at: string; user_label: string; ip: string; action: string; entity: string; entity_id: number; details: string }>(`SELECT * FROM audit_log ${where} ORDER BY id DESC LIMIT 50000`, ...params);
-    audit(req, 'audit.exported', 'audit', null);
+    const rows = await all<{ at: string; user_label: string; ip: string; action: string; entity: string; entity_id: number; details: string }>(`SELECT * FROM audit_log ${where} ORDER BY id DESC LIMIT 50000`, ...params);
+    await audit(req, 'audit.exported', 'audit', null);
     return void sendCsv(res, `audit-${today()}.csv`, ['Date (UTC)', 'Utilisateur', 'IP', 'Action', 'Objet', 'ID', 'Détails'], rows.map((a) => [a.at, a.user_label, a.ip, a.action, a.entity, a.entity_id, a.details]));
   }
-  const total = scalar(`SELECT COUNT(*) FROM audit_log ${where}`, ...params);
-  const rows = all<{ at: string; user_label: string; ip: string | null; action: string; entity: string | null; entity_id: number | null; details: string | null }>(
+  const total = await scalar(`SELECT COUNT(*) FROM audit_log ${where}`, ...params);
+  const rows = await all<{ at: string; user_label: string; ip: string | null; action: string; entity: string | null; entity_id: number | null; details: string | null }>(
     `SELECT * FROM audit_log ${where} ORDER BY id DESC LIMIT 50 OFFSET ?`, ...params, (page - 1) * 50);
   const link = (entity: string | null, id: number | null) => {
     const base = { member: '/adherents', event: '/evenements', invoice: '/factures', donation: '/dons', expense: '/depenses', stock_item: '/inventaire', mailing: '/emailings' }[entity ?? ''];
@@ -325,12 +334,46 @@ r.get('/audit', requirePerm('audit'), (req, res) => {
   };
   res.send(appPage(req, res, "Journal d'audit", html`
     ${pageHeader("Journal d'audit", { subtitle: 'Traçabilité de toutes les actions sensibles (connexions, modifications, exports, accès aux données personnelles). Le journal ne peut pas être modifié depuis l’interface.',
-      actions: btn('Export CSV', `/audit?format=csv&q=${encodeURIComponent(q)}`, { icon: 'download', tone: 'ghost' }) })}
+      actions: html`${btn('Historique des données', '/audit/historique', { icon: 'refresh', tone: 'ghost' })}${btn('Export CSV', `/audit?format=csv&q=${encodeURIComponent(q)}`, { icon: 'download', tone: 'ghost' })}` })}
     <form class="filters" method="get"><input type="search" name="q" value="${q}" placeholder="Action (ex. auth.login_failed), utilisateur, IP…" maxlength="100"><button class="btn btn-secondary">Filtrer</button></form>
     ${card('', rows.length ? html`<table class="table"><thead><tr><th>Date</th><th>Utilisateur</th><th>IP</th><th>Action</th><th>Objet</th><th>Détails</th></tr></thead><tbody>
       ${rows.map((a) => html`<tr><td class="nowrap muted">${fmtDateTime(a.at)}</td><td>${a.user_label}</td><td class="muted">${a.ip ?? ''}</td>
         <td><code class="${/failed|denied|locked|rejected|too_many/.test(a.action) ? 'neg' : ''}">${a.action}</code></td><td>${link(a.entity, a.entity_id)}</td><td class="muted small truncate">${a.details ?? ''}</td></tr>`)}
     </tbody></table>${pagination(req, page, total, 50)}` : empty('Aucune entrée', ''), { flush: true })}`));
+});
+
+// Historique automatique de toutes les modifications (table data_history, alimentée par la base)
+const HISTORY_TABLES = ['members', 'subscriptions', 'payments', 'donations', 'invoices', 'invoice_lines', 'expenses', 'events', 'event_registrations',
+  'member_types', 'users', 'settings', 'bank_accounts', 'payment_requests', 'stock_items', 'stock_moves', 'documents', 'mailings', 'tags', 'member_tags', 'custom_fields'];
+
+r.get('/audit/historique', requirePerm('audit'), async (req, res) => {
+  const table = HISTORY_TABLES.includes(qs(req.query.table)) ? qs(req.query.table) : '';
+  const rowId = /^\d{1,12}$/.test(qs(req.query.id)) ? qs(req.query.id) : '';
+  const page = pageParam(req);
+  const where = 'WHERE (? = \'\' OR table_name = ?) AND (? = \'\' OR row_id = ?)';
+  const params = [table, table, rowId, rowId];
+  const total = await scalar(`SELECT COUNT(*) FROM data_history ${where}`, ...params);
+  const rows = await all<{ at: string; table_name: string; row_id: string | null; operation: string; app_user: string | null; old_data: Record<string, unknown> | null; new_data: Record<string, unknown> | null }>(
+    `SELECT to_char(at at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS') AS at, table_name, row_id, operation, app_user, old_data, new_data FROM data_history ${where} ORDER BY id DESC LIMIT 50 OFFSET ?`, ...params, (page - 1) * 50);
+  const masked = (k: string) => /_enc$/.test(k);
+  const diff = (o: Record<string, unknown> | null, n: Record<string, unknown> | null) => {
+    const keys = [...new Set([...Object.keys(o ?? {}), ...Object.keys(n ?? {})])].filter((k) => k !== 'updated_at' && JSON.stringify(o?.[k]) !== JSON.stringify(n?.[k]));
+    const show = (v: unknown, k: string) => (v === null || v === undefined ? '∅' : masked(k) ? '•••• (chiffré)' : String(typeof v === 'object' ? JSON.stringify(v) : v).slice(0, 80));
+    return html`${keys.slice(0, 12).map((k) => html`<div class="small"><code>${k}</code> ${o ? html`<span class="neg">${show(o[k], k)}</span> → ` : ''}<span class="pos">${show(n?.[k], k)}</span></div>`)}${keys.length > 12 ? html`<div class="muted small">… ${keys.length - 12} autres champs</div>` : ''}`;
+  };
+  res.send(appPage(req, res, 'Historique des données', html`
+    ${pageHeader('Historique des données', { crumbs: [["Journal d'audit", '/audit']], subtitle: 'Chaque création, modification et suppression est enregistrée automatiquement par la base de données, avec la valeur avant et après. Cet historique ne peut être ni modifié ni effacé.' })}
+    <form class="filters" method="get">
+      <select name="table" data-autosubmit><option value="">Toutes les tables</option>${HISTORY_TABLES.map((t) => html`<option value="${t}" ${t === table ? 'selected' : ''}>${t}</option>`)}</select>
+      <input type="number" name="id" value="${rowId}" placeholder="Identifiant de la ligne" min="1">
+      <button class="btn btn-secondary">Filtrer</button>
+    </form>
+    ${card('', rows.length ? html`<table class="table"><thead><tr><th>Date (UTC)</th><th>Utilisateur</th><th>Table</th><th>Opération</th><th>Changements</th></tr></thead><tbody>
+      ${rows.map((h) => html`<tr><td class="nowrap muted">${fmtDateTime(h.at)}</td><td class="small">${h.app_user ?? html`<span class="muted">système / public</span>`}</td>
+        <td><a href="?table=${h.table_name}&id=${h.row_id ?? ''}">${h.table_name} #${h.row_id ?? ''}</a></td>
+        <td>${badge({ INSERT: 'Création', UPDATE: 'Modification', DELETE: 'Suppression' }[h.operation] ?? h.operation, h.operation === 'DELETE' ? 'red' : h.operation === 'INSERT' ? 'green' : 'blue')}</td>
+        <td>${diff(h.old_data, h.new_data)}</td></tr>`)}
+    </tbody></table>${pagination(req, page, total, 50)}` : empty('Aucune modification', ''), { flush: true })}`));
 });
 
 export default r;

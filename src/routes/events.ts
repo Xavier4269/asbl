@@ -30,10 +30,10 @@ const REG_STATUS: Record<string, [string, Tone]> = {
 interface Ev { id: number; title: string; slug: string; description: string | null; location: string | null; starts_at: string; ends_at: string | null; capacity: number | null; price_cents: number; member_price_cents: number | null; status: string }
 interface Reg { id: number; event_id: number; member_id: number | null; name: string; email: string; phone: string | null; seats: number; amount_cents: number; status: string; paid: number; created_at: string }
 
-r.get('/', requirePerm('members:read'), (req, res) => {
+r.get('/', requirePerm('members:read'), async (req, res) => {
   const past = req.query.passes === '1';
   const t = today();
-  const rows = all<Ev & { seats: number; revenue: number }>(
+  const rows = await all<Ev & { seats: number; revenue: number }>(
     `SELECT e.*, COALESCE((SELECT SUM(seats) FROM event_registrations r WHERE r.event_id = e.id AND r.status <> 'cancelled'),0) AS seats,
        COALESCE((SELECT SUM(amount_cents) FROM event_registrations r WHERE r.event_id = e.id AND r.paid = 1 AND r.status <> 'cancelled'),0) AS revenue
      FROM events e WHERE substr(e.starts_at,1,10) ${past ? '<' : '>='} ? ORDER BY e.starts_at ${past ? 'DESC' : 'ASC'} LIMIT 200`, t);
@@ -84,47 +84,47 @@ function parseEvent(f: Form) {
   return e;
 }
 
-r.get('/nouveau', requirePerm('events:write'), (req, res) => void res.send(eventForm(req, res, {})));
-r.post('/nouveau', requirePerm('events:write'), (req, res) => {
+r.get('/nouveau', requirePerm('events:write'), async (req, res) => void res.send(await eventForm(req, res, {})));
+r.post('/nouveau', requirePerm('events:write'), async (req, res) => {
   const f = new Form(req.body);
   const e = parseEvent(f);
-  if (!f.ok) return void res.status(400).send(eventForm(req, res, e as Partial<Ev>, f.errors));
+  if (!f.ok) return void res.status(400).send(await eventForm(req, res, e as Partial<Ev>, f.errors));
   let slug = slugify(`${e.title}-${e.starts_at!.slice(0, 10)}`);
-  while (get('SELECT 1 FROM events WHERE slug = ?', slug)) slug = `${slug}-${Math.floor(Math.random() * 1000)}`;
-  const id = run('INSERT INTO events (title, slug, description, location, starts_at, ends_at, capacity, price_cents, member_price_cents, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    e.title, slug, e.description, e.location, e.starts_at, e.ends_at, e.capacity, e.price_cents, e.member_price_cents, e.status).id;
-  audit(req, 'event.created', 'event', id);
+  while (await get('SELECT 1 FROM events WHERE slug = ?', slug)) slug = `${slug}-${Math.floor(Math.random() * 1000)}`;
+  const id = (await run('INSERT INTO events (title, slug, description, location, starts_at, ends_at, capacity, price_cents, member_price_cents, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    e.title, slug, e.description, e.location, e.starts_at, e.ends_at, e.capacity, e.price_cents, e.member_price_cents, e.status)).id;
+  await audit(req, 'event.created', 'event', id);
   flash(res, 'success', 'Événement créé.');
   res.redirect(`/evenements/${id}`);
 });
 
-const loadEvent = (req: Request): Ev => {
-  const e = get<Ev>('SELECT * FROM events WHERE id = ?', Number(req.params.id));
+const loadEvent = async (req: Request): Promise<Ev> => {
+  const e = await get<Ev>('SELECT * FROM events WHERE id = ?', Number(req.params.id));
   if (!e) throw new NotFoundError('Événement');
   return e;
 };
 
-r.get('/:id/modifier', requirePerm('events:write'), (req, res) => void res.send(eventForm(req, res, loadEvent(req))));
-r.post('/:id/modifier', requirePerm('events:write'), (req, res) => {
-  const ev = loadEvent(req);
+r.get('/:id/modifier', requirePerm('events:write'), async (req, res) => void res.send(await eventForm(req, res, await loadEvent(req))));
+r.post('/:id/modifier', requirePerm('events:write'), async (req, res) => {
+  const ev = await loadEvent(req);
   const f = new Form(req.body);
   const e = parseEvent(f);
-  if (!f.ok) return void res.status(400).send(eventForm(req, res, { ...e, id: ev.id } as Partial<Ev>, f.errors));
-  run('UPDATE events SET title = ?, description = ?, location = ?, starts_at = ?, ends_at = ?, capacity = ?, price_cents = ?, member_price_cents = ?, status = ? WHERE id = ?',
+  if (!f.ok) return void res.status(400).send(await eventForm(req, res, { ...e, id: ev.id } as Partial<Ev>, f.errors));
+  await run('UPDATE events SET title = ?, description = ?, location = ?, starts_at = ?, ends_at = ?, capacity = ?, price_cents = ?, member_price_cents = ?, status = ? WHERE id = ?',
     e.title, e.description, e.location, e.starts_at, e.ends_at, e.capacity, e.price_cents, e.member_price_cents, e.status, ev.id);
-  audit(req, 'event.updated', 'event', ev.id);
+  await audit(req, 'event.updated', 'event', ev.id);
   flash(res, 'success', 'Événement mis à jour.');
   res.redirect(`/evenements/${ev.id}`);
 });
 
-r.get('/:id', requirePerm('members:read'), (req, res) => {
-  const e = loadEvent(req);
+r.get('/:id', requirePerm('members:read'), async (req, res) => {
+  const e = await loadEvent(req);
   const filter = qs(req.query.f);
-  const regs = all<Reg>(`SELECT * FROM event_registrations WHERE event_id = ? ${filter === 'cancelled' ? "AND status = 'cancelled'" : "AND status <> 'cancelled'"} ORDER BY created_at`, e.id);
-  const seats = scalar("SELECT COALESCE(SUM(seats),0) FROM event_registrations WHERE event_id = ? AND status <> 'cancelled'", e.id);
-  const attended = scalar("SELECT COALESCE(SUM(seats),0) FROM event_registrations WHERE event_id = ? AND status = 'attended'", e.id);
-  const paid = scalar("SELECT COALESCE(SUM(amount_cents),0) FROM event_registrations WHERE event_id = ? AND paid = 1 AND status <> 'cancelled'", e.id);
-  const due = scalar("SELECT COALESCE(SUM(amount_cents),0) FROM event_registrations WHERE event_id = ? AND paid = 0 AND status <> 'cancelled'", e.id);
+  const regs = await all<Reg>(`SELECT * FROM event_registrations WHERE event_id = ? ${filter === 'cancelled' ? "AND status = 'cancelled'" : "AND status <> 'cancelled'"} ORDER BY created_at`, e.id);
+  const seats = await scalar("SELECT COALESCE(SUM(seats),0) FROM event_registrations WHERE event_id = ? AND status <> 'cancelled'", e.id);
+  const attended = await scalar("SELECT COALESCE(SUM(seats),0) FROM event_registrations WHERE event_id = ? AND status = 'attended'", e.id);
+  const paid = await scalar("SELECT COALESCE(SUM(amount_cents),0) FROM event_registrations WHERE event_id = ? AND paid = 1 AND status <> 'cancelled'", e.id);
+  const due = await scalar("SELECT COALESCE(SUM(amount_cents),0) FROM event_registrations WHERE event_id = ? AND paid = 0 AND status <> 'cancelled'", e.id);
   const w = can(req.user, 'events:write');
   res.send(appPage(req, res, e.title, html`
     ${pageHeader(e.title, { crumbs: [['Événements', '/evenements']], subtitle: html`${fmtLocalDateTime(e.starts_at)}${e.location ? ` · ${e.location}` : ''} · ${statusBadge(STATUS, e.status)}`,
@@ -166,23 +166,23 @@ r.get('/:id', requirePerm('members:read'), (req, res) => {
           <p class="muted small">Tarif : ${e.price_cents ? eur(e.price_cents) : 'gratuit'}${e.member_price_cents !== null ? ` · membres : ${eur(e.member_price_cents)}` : ''}</p>
           ${e.status === 'published' ? html`<p class="small">Lien d'inscription : <code>${config.baseUrl}/agenda/${e.slug}</code> <button type="button" class="icon-btn" data-copy="${config.baseUrl}/agenda/${e.slug}">${icon('copy')}</button></p>` : ''}
           ${w ? html`<div class="actions-row">${Object.entries(STATUS).filter(([k]) => k !== e.status).map(([k, [l]]) => postBtn(req, `/evenements/${e.id}/statut`, l, { tone: 'ghost', fields: { status: k } }))}</div>` : ''}`)}
-        ${documentsCard(req, 'event', e.id, `/evenements/${e.id}/documents`)}
+        ${await documentsCard(req, 'event', e.id, `/evenements/${e.id}/documents`)}
       </div>
     </div>`));
 });
 
-r.post('/:id/statut', requirePerm('events:write'), (req, res) => {
-  const e = loadEvent(req);
+r.post('/:id/statut', requirePerm('events:write'), async (req, res) => {
+  const e = await loadEvent(req);
   const status = new Form(req.body).oneOf('status', Object.keys(STATUS));
   if (status) {
-    run('UPDATE events SET status = ? WHERE id = ?', status, e.id);
-    audit(req, `event.status_${status}`, 'event', e.id);
+    await run('UPDATE events SET status = ? WHERE id = ?', status, e.id);
+    await audit(req, `event.status_${status}`, 'event', e.id);
   }
   res.redirect(`/evenements/${e.id}`);
 });
 
-r.post('/:id/inscrire', requirePerm('events:write'), (req, res) => {
-  const e = loadEvent(req);
+r.post('/:id/inscrire', requirePerm('events:write'), async (req, res) => {
+  const e = await loadEvent(req);
   const f = new Form(req.body);
   const name = f.text('name', { required: true, max: 120 });
   const email = f.email('email', { required: true });
@@ -193,41 +193,41 @@ r.post('/:id/inscrire', requirePerm('events:write'), (req, res) => {
     flash(res, 'error', Object.values(f.errors)[0]);
     return void res.redirect(`/evenements/${e.id}`);
   }
-  const member = get<{ id: number }>("SELECT id FROM members WHERE email = ? AND status = 'active' LIMIT 1", email);
-  tx(() => {
-    const rid = run('INSERT INTO event_registrations (event_id, member_id, name, email, seats, amount_cents, status, paid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      e.id, member?.id ?? null, name, email, seats, amount, paid ? 'confirmed' : 'pending', paid ? 1 : 0).id;
-    if (paid && amount > 0) run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, registration_id, member_id, created_by) VALUES (?, ?, ?, 'cash', ?, 'event', ?, ?, ?)",
-      defaultAccount('cash'), today(), amount, `${e.title} — ${name}`, rid, member?.id ?? null, req.user!.id);
+  const member = await get<{ id: number }>("SELECT id FROM members WHERE email = ? AND status = 'active' LIMIT 1", email);
+  await tx(async () => {
+    const rid = (await run('INSERT INTO event_registrations (event_id, member_id, name, email, seats, amount_cents, status, paid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      e.id, member?.id ?? null, name, email, seats, amount, paid ? 'confirmed' : 'pending', paid ? 1 : 0)).id;
+    if (paid && amount > 0) await run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, registration_id, member_id, created_by) VALUES (?, ?, ?, 'cash', ?, 'event', ?, ?, ?)",
+      await defaultAccount('cash'), today(), amount, `${e.title} — ${name}`, rid, member?.id ?? null, req.user!.id);
   });
-  audit(req, 'event.manual_registration', 'event', e.id);
+  await audit(req, 'event.manual_registration', 'event', e.id);
   flash(res, 'success', 'Inscription ajoutée.');
   res.redirect(`/evenements/${e.id}`);
 });
 
-r.post('/inscriptions/:rid', requirePerm('events:write'), (req, res) => {
-  const reg = get<Reg & { title: string }>('SELECT r.*, e.title FROM event_registrations r JOIN events e ON e.id = r.event_id WHERE r.id = ?', Number(req.params.rid));
+r.post('/inscriptions/:rid', requirePerm('events:write'), async (req, res) => {
+  const reg = await get<Reg & { title: string }>('SELECT r.*, e.title FROM event_registrations r JOIN events e ON e.id = r.event_id WHERE r.id = ?', Number(req.params.rid));
   if (!reg) throw new NotFoundError('Inscription');
   const action = new Form(req.body).oneOf('action', ['attended', 'paid', 'cancel'] as const);
-  if (action === 'attended') run("UPDATE event_registrations SET status = 'attended' WHERE id = ?", reg.id);
+  if (action === 'attended') await run("UPDATE event_registrations SET status = 'attended' WHERE id = ?", reg.id);
   if (action === 'cancel') {
-    run("UPDATE event_registrations SET status = 'cancelled' WHERE id = ?", reg.id);
-    run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'event' AND ref_id = ? AND status = 'open'", reg.id);
+    await run("UPDATE event_registrations SET status = 'cancelled' WHERE id = ?", reg.id);
+    await run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'event' AND ref_id = ? AND status = 'open'", reg.id);
   }
   if (action === 'paid' && !reg.paid) {
-    tx(() => {
-      run("UPDATE event_registrations SET paid = 1, status = CASE WHEN status = 'pending' THEN 'confirmed' ELSE status END WHERE id = ?", reg.id);
-      run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, registration_id, member_id, created_by) VALUES (?, ?, ?, 'cash', ?, 'event', ?, ?, ?)",
-        defaultAccount('cash'), today(), reg.amount_cents, `${reg.title} — ${reg.name}`, reg.id, reg.member_id, req.user!.id);
-      run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'event' AND ref_id = ? AND status = 'open'", reg.id);
+    await tx(async () => {
+      await run("UPDATE event_registrations SET paid = 1, status = CASE WHEN status = 'pending' THEN 'confirmed' ELSE status END WHERE id = ?", reg.id);
+      await run("INSERT INTO payments (account_id, date, amount_cents, method, label, category, registration_id, member_id, created_by) VALUES (?, ?, ?, 'cash', ?, 'event', ?, ?, ?)",
+        await defaultAccount('cash'), today(), reg.amount_cents, `${reg.title} — ${reg.name}`, reg.id, reg.member_id, req.user!.id);
+      await run("UPDATE payment_requests SET status = 'cancelled' WHERE purpose = 'event' AND ref_id = ? AND status = 'open'", reg.id);
     });
   }
-  audit(req, `event.registration_${action}`, 'event', reg.event_id, { registration: reg.id });
+  await audit(req, `event.registration_${action}`, 'event', reg.event_id, { registration: reg.id });
   res.redirect(`/evenements/${reg.event_id}`);
 });
 
-r.post('/:id/message', requirePerm('mailing:send'), (req, res) => {
-  const e = loadEvent(req);
+r.post('/:id/message', requirePerm('mailing:send'), async (req, res) => {
+  const e = await loadEvent(req);
   const f = new Form(req.body);
   const subject = f.text('subject', { required: true, max: 150 });
   const body = f.text('body', { required: true, max: 5000 });
@@ -235,22 +235,22 @@ r.post('/:id/message', requirePerm('mailing:send'), (req, res) => {
     flash(res, 'error', 'Objet et message requis.');
     return void res.redirect(`/evenements/${e.id}`);
   }
-  const regs = all<Reg>("SELECT * FROM event_registrations WHERE event_id = ? AND status <> 'cancelled'", e.id);
+  const regs = await all<Reg>("SELECT * FROM event_registrations WHERE event_id = ? AND status <> 'cancelled'", e.id);
   const seen = new Set<string>();
   for (const x of regs) {
     if (seen.has(x.email)) continue;
     seen.add(x.email);
-    queueEmail({ to: x.email, subject: subject!, text: `Bonjour ${x.name},\n\n${body}\n\n— ${e.title}, ${fmtLocalDateTime(e.starts_at)}`, kind: 'event', memberId: x.member_id });
+    await queueEmail({ to: x.email, subject: subject!, text: `Bonjour ${x.name},\n\n${body}\n\n— ${e.title}, ${fmtLocalDateTime(e.starts_at)}`, kind: 'event', memberId: x.member_id });
   }
-  audit(req, 'event.message_sent', 'event', e.id, { recipients: seen.size });
+  await audit(req, 'event.message_sent', 'event', e.id, { recipients: seen.size });
   flash(res, 'success', `Message envoyé à ${seen.size} participant(s).`);
   res.redirect(`/evenements/${e.id}`);
 });
 
-r.get('/:id/inscrits.csv', requirePerm('members:read'), (req, res) => {
-  const e = loadEvent(req);
-  const regs = all<Reg>('SELECT * FROM event_registrations WHERE event_id = ? ORDER BY name', e.id);
-  audit(req, 'event.export_csv', 'event', e.id);
+r.get('/:id/inscrits.csv', requirePerm('members:read'), async (req, res) => {
+  const e = await loadEvent(req);
+  const regs = await all<Reg>('SELECT * FROM event_registrations WHERE event_id = ? ORDER BY name', e.id);
+  await audit(req, 'event.export_csv', 'event', e.id);
   sendCsv(res, `inscrits-${e.slug}.csv`, ['Nom', 'E-mail', 'Téléphone', 'Places', 'Statut', 'Montant', 'Payé', 'Membre', 'Inscrit le'],
     regs.map((x) => [x.name, x.email, x.phone, x.seats, REG_STATUS[x.status][0], (x.amount_cents / 100).toFixed(2).replace('.', ','), x.paid ? 'oui' : 'non', x.member_id ? 'oui' : 'non', x.created_at]));
 });
