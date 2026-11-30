@@ -29,6 +29,12 @@ function pickEnv(exact: string[], suffixes: string[], avoid: RegExp = /$^/): str
 }
 
 const databaseUrl = pickEnv(['DATABASE_URL', 'POSTGRES_URL'], ['_DATABASE_URL', '_POSTGRES_URL'], /NON_POOLING|PRISMA/);
+if (/\s/.test(databaseUrl.trim())) {
+  throw new Error("DATABASE_URL contient un retour à la ligne ou un espace : collez la chaîne de connexion sur une seule ligne, sans rien d'autre.");
+}
+if (databaseUrl && !/^postgres(ql)?:\/\/[^\s]+$/.test(databaseUrl.trim())) {
+  throw new Error('DATABASE_URL doit commencer par postgresql:// (chaîne « Transaction pooler » de Supabase, port 6543).');
+}
 if (!databaseUrl) {
   // Diagnostic sans jamais afficher de valeur : uniquement les noms de variables présentes
   const seen = Object.keys(env).filter((k) => /POSTGRES|DATABASE|SUPABASE|SECRET_KEY|CRON/.test(k)).sort();
@@ -73,7 +79,7 @@ export const config = {
   secureCookies: baseUrl.startsWith('https://'),
   onVercel,
   dataDir,
-  databaseUrl,
+  databaseUrl: databaseUrl.trim(),
   documentsDir: path.join(dataDir, 'documents'),
   supabase: {
     url: pickEnv(['SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL'], ['_SUPABASE_URL']).replace(/\/+$/, ''),
