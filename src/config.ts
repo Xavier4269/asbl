@@ -15,8 +15,29 @@ const dataDir = onVercel ? '/tmp/socius' : path.resolve(root, env.DATA_DIR || '.
 mkdirSync(dataDir, { recursive: true });
 mkdirSync(path.join(dataDir, 'documents'), { recursive: true });
 
-const databaseUrl = env.DATABASE_URL || env.POSTGRES_URL || '';
-if (!databaseUrl) throw new Error('DATABASE_URL est obligatoire (chaîne de connexion Postgres Supabase, voir .env.example).');
+/**
+ * Cherche une variable par son nom exact, puis par suffixe : l'intégration Supabase de Vercel
+ * peut préfixer les noms (ex. STORAGE_POSTGRES_URL, SUPABASE_POSTGRES_URL).
+ */
+function pickEnv(exact: string[], suffixes: string[], avoid: RegExp = /$^/): string {
+  for (const k of exact) if (env[k]) return env[k]!;
+  for (const s of suffixes) {
+    const key = Object.keys(env).find((k) => k.endsWith(s) && !avoid.test(k) && env[k]);
+    if (key) return env[key]!;
+  }
+  return '';
+}
+
+const databaseUrl = pickEnv(['DATABASE_URL', 'POSTGRES_URL'], ['_DATABASE_URL', '_POSTGRES_URL'], /NON_POOLING|PRISMA/);
+if (!databaseUrl) {
+  // Diagnostic sans jamais afficher de valeur : uniquement les noms de variables présentes
+  const seen = Object.keys(env).filter((k) => /POSTGRES|DATABASE|SUPABASE|SECRET_KEY|CRON/.test(k)).sort();
+  throw new Error(
+    'DATABASE_URL est introuvable (chaîne de connexion Postgres Supabase, voir .env.example).\n' +
+      `Variables liées détectées : ${seen.length ? seen.join(', ') : 'aucune'}.\n` +
+      (env.VERCEL ? `Environnement Vercel : ${env.VERCEL_ENV}. Vérifiez que la variable est cochée pour cet environnement puis redéployez.` : ''),
+  );
+}
 
 function loadSecret(): Buffer {
   const fromEnv = (env.SECRET_KEY || '').trim();
@@ -55,8 +76,8 @@ export const config = {
   databaseUrl,
   documentsDir: path.join(dataDir, 'documents'),
   supabase: {
-    url: (env.SUPABASE_URL || '').replace(/\/+$/, ''),
-    serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || '',
+    url: pickEnv(['SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL'], ['_SUPABASE_URL']).replace(/\/+$/, ''),
+    serviceKey: pickEnv(['SUPABASE_SERVICE_ROLE_KEY'], ['_SUPABASE_SERVICE_ROLE_KEY']),
     bucket: env.SUPABASE_BUCKET || 'documents',
   },
   cronSecret: env.CRON_SECRET || '',
