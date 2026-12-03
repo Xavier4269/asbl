@@ -23,6 +23,19 @@ Application web sécurisée de gestion d'association, inspirée du module « Adh
 
 **Traçabilité.** La table `data_history` enregistre automatiquement, par déclencheur Postgres, chaque création, modification et suppression : utilisateur, valeur avant et valeur après. Elle se consulte dans Journal d'audit › Historique des données. Avec `audit_log`, elle est en ajout seul : la base refuse toute modification ou suppression. Une facture validée ne peut plus être modifiée ni supprimée.
 
+## Connexion unique via le portail
+
+Socius peut accepter la connexion du portail commun (Supabase Auth) : un seul identifiant pour toutes les applications.
+
+1. Dans Vercel, ajoutez `PORTAL_URL`, `PORTAL_SUPABASE_URL`, `PORTAL_SUPABASE_KEY` (clé **publique**) et, si besoin, `PORTAL_APP_CODE` (par défaut `association`), puis redéployez.
+2. Le portail ouvre `https://votre-socius/sso#access_token=…`. Socius fait vérifier le jeton par Supabase et lit le rôle de l'utilisateur pour l'application `association` dans la table `roles_apps` du portail.
+3. Correspondance des rôles pour un compte créé automatiquement :
+   - `super_admin` ou `admin_app` → Administrateur ;
+   - `gestionnaire` → Lecture seule (à ajuster dans Utilisateurs) ;
+   - `membre` → Espace membre, à condition qu'une fiche adhérent porte le même e-mail (sinon redirection vers le formulaire d'adhésion).
+
+   Un compte Socius déjà existant (même e-mail) garde son rôle Socius. Sans rôle sur `association` dans le portail, l'accès est refusé. La double authentification Socius reste appliquée.
+
 ## Développement local
 
 Prérequis : **Node.js 24 ou plus récent**. Une base Postgres locale est fournie (PGlite, rien à installer) ; vous pouvez aussi pointer `DATABASE_URL` vers un projet Supabase de test.

@@ -86,6 +86,13 @@ export const config = {
     serviceKey: pickEnv(['SUPABASE_SERVICE_ROLE_KEY'], ['_SUPABASE_SERVICE_ROLE_KEY']),
     bucket: env.SUPABASE_BUCKET || 'documents',
   },
+  // Connexion unique via le portail (facultatif) : projet Supabase du portail, clé PUBLIQUE uniquement
+  portal: {
+    url: (env.PORTAL_URL || '').replace(/\/+$/, ''),
+    supabaseUrl: (env.PORTAL_SUPABASE_URL || '').replace(/\/+$/, ''),
+    supabaseKey: env.PORTAL_SUPABASE_KEY || '',
+    appCode: env.PORTAL_APP_CODE || 'association',
+  },
   cronSecret: env.CRON_SECRET || '',
   secretKey: loadSecret(),
   sessionIdleMinutes: Number(env.SESSION_IDLE_MINUTES || 30),
