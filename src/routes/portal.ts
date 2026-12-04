@@ -31,6 +31,7 @@ export function portalPage(req: Request, res: Response, title: string, body: unk
     <a class="brand" href="/espace"><span class="brand-logo">${initials(s.org_name)}</span><span class="brand-text"><strong>${s.org_name}</strong><small>Espace membre</small></span></a>
     <nav class="public-nav">
       ${link('/espace', 'Accueil')}${link('/espace/profil', 'Mon profil')}${link('/espace/cotisations', 'Cotisations')}${link('/espace/evenements', 'Événements')}${link('/compte/securite', 'Sécurité')}
+      ${config.portal.url ? html`<a href="${config.portal.url}">Portail</a>` : ''}
       <form method="post" action="/deconnexion">${csrf(req)}<button class="btn btn-secondary btn-sm" type="submit">${icon('logout')}Déconnexion</button></form>
     </nav>
   </header>

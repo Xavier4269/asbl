@@ -4,6 +4,7 @@ import { html, raw, safeColor, type SafeHtml } from '../lib/html.ts';
 import { initials } from '../lib/format.ts';
 import { settings } from '../db/index.ts';
 import { csrf, icon } from './ui.ts';
+import { config } from '../config.ts';
 
 type NavItem = { label: string; href: string; icon: string; perm?: Perm; count?: 'drafts' | 'openPayments' };
 
@@ -119,6 +120,7 @@ ${head(title, org)}
       <div class="topbar-actions">
         ${can(user, 'members:write') ? html`<a class="btn btn-primary btn-sm" href="/adherents/nouveau">${icon('plus')}Nouvel adhérent</a>` : ''}
         <a class="icon-btn" href="/adhesion" target="_blank" rel="noopener" title="Formulaire public d'adhésion">${icon('globe')}</a>
+        ${config.portal.url ? html`<a class="btn btn-secondary btn-sm" href="${config.portal.url}" title="Retour au portail">${icon('arrow')}Portail</a>` : ''}
       </div>
     </header>
     <main class="content">

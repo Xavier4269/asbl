@@ -13,6 +13,7 @@ import { empty } from './views/ui.ts';
 import { runReminders } from './jobs/reminders.ts';
 
 import authRoutes from './routes/auth.ts';
+import ssoRoutes from './routes/sso.ts';
 import publicRoutes from './routes/public.ts';
 import portalRoutes from './routes/portal.ts';
 import webhookRoutes from './routes/webhooks.ts';
@@ -112,6 +113,7 @@ app.use((req, res, next) => {
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
+app.use(ssoRoutes);
 app.use(authRoutes);
 app.use(publicRoutes);
 app.use('/espace', portalRoutes);
