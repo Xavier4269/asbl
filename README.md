@@ -138,4 +138,4 @@ src/
 public/              CSS et JavaScript
 test/                tests unitaires
 ```
-branché sur le portail.
+branché sur le portail
