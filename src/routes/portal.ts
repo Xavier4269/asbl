@@ -25,7 +25,7 @@ export function portalPage(req: Request, res: Response, title: string, body: unk
   const link = (href: string, label: string) => html`<a href="${href}" class="${req.originalUrl === href || (href !== '/espace' && req.originalUrl.startsWith(href)) ? 'active' : ''}">${label}</a>`;
   return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(s.org_color, '#4f46e5')}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<title>${title} · ${s.org_name}</title><link rel="stylesheet" href="/static/app.css">  <script src="/static/app.js?v=2" defer></script></head>
+<title>${title} · ${s.org_name}</title><link rel="stylesheet" href="/static/app.css">  <script src="/static/app.js?v=3" defer></script></head>
 <body class="portal">
   <header class="public-head">
     <a class="brand" href="/espace"><span class="brand-logo">${initials(s.org_name)}</span><span class="brand-text"><strong>${s.org_name}</strong><small>Espace membre</small></span></a>
