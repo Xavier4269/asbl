@@ -138,4 +138,3 @@ src/
 public/              CSS et JavaScript
 test/                tests unitaires
 ```
-f
