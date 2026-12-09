@@ -53,7 +53,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       "img-src 'self' data:",
       "font-src 'self'",
       "connect-src 'self'",
-      "form-action 'self' https://checkout.stripe.com",
+      // Le portail est autorisé : « Se déconnecter » redirige vers lui (déconnexion unique)
+      `form-action 'self' https://checkout.stripe.com${config.portal.url ? ' ' + new URL(config.portal.url).origin : ''}`,
       "frame-ancestors 'none'",
       "base-uri 'none'",
       "object-src 'none'",
