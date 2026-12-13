@@ -2,10 +2,11 @@ import { all } from '../db/index.ts';
 import { isValidCompanyNumber, formatCompanyNumber, isValidIban, normalizeIban, isValidNationalId } from '../lib/belgium.ts';
 import { COUNTRIES } from '../lib/format.ts';
 import { html, type SafeHtml } from '../lib/html.ts';
+import type { PortalContact } from '../lib/portal-sso.ts';
 import { encrypt } from '../lib/security.ts';
 import type { Form } from '../lib/validate.ts';
 import type { CustomField, Member, MemberType } from '../services/members.ts';
-import { checkbox, field, input, select, textarea } from './ui.ts';
+import { checkbox, field, input, prefillBox, select, textarea } from './ui.ts';
 
 export type Mode = 'admin' | 'public' | 'portal';
 
@@ -53,6 +54,8 @@ export async function memberFields(opts: {
   errors: Record<string, string>;
   fields: CustomField[];
   tagIds?: number[];
+  /** Adhésion publique ouverte depuis le portail : coordonnées proposées, écrites seulement au clic. */
+  prefill?: PortalContact | null;
 }): Promise<SafeHtml> {
   const { mode, m, errors } = opts;
   const e = (k: string) => errors[k];
@@ -82,6 +85,11 @@ export async function memberFields(opts: {
     </fieldset>
 
     <fieldset class="form-section"><legend>Coordonnées</legend>
+      ${mode === 'public' && opts.prefill ? prefillBox(
+        'Vous êtes inscrit(e) sur le portail : vous pouvez reprendre les coordonnées que vous y avez saisies.',
+        'Remplir avec mes coordonnées du portail',
+        { email: opts.prefill.email, phone: opts.prefill.phone, mobile: opts.prefill.mobile, address: opts.prefill.address, postal_code: opts.prefill.postal_code, city: opts.prefill.city, country: opts.prefill.country },
+      ) : ''}
       <div class="grid-3">
         ${field('E-mail', input('email', m.email, { type: 'email', required: mode !== 'admin', autocomplete: 'email', maxlength: 254 }), { required: mode !== 'admin', error: e('email') })}
         ${field('Téléphone', input('phone', m.phone, { type: 'tel', autocomplete: 'tel', maxlength: 30 }), { error: e('phone') })}

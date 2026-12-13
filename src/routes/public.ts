@@ -3,18 +3,19 @@ import QRCode from 'qrcode';
 import { config, stripeEnabled } from '../config.ts';
 import { all, get, nextRef, run, scalar, setting, settings } from '../db/index.ts';
 import { audit, flash, rateLimited } from '../lib/auth.ts';
-import { epcPayload, formatIban, isValidNationalId } from '../lib/belgium.ts';
+import { epcPayload, formatIban } from '../lib/belgium.ts';
 import { eur, fmtDate, fmtLocalDateTime, moneyInput, sqlNow, today } from '../lib/format.ts';
-import { html, nl2br, raw, safeColor } from '../lib/html.ts';
+import { html, nl2br, raw, safeColor, type SafeHtml } from '../lib/html.ts';
 import { queueEmail } from '../lib/mailer.ts';
-import { encrypt, hmac, safeEqual } from '../lib/security.ts';
+import { clearPortalPrefill, readPortalPrefill } from '../lib/portal-sso.ts';
+import { hmac, safeEqual } from '../lib/security.ts';
 import { createCheckout, retrieveCheckout } from '../lib/stripe.ts';
 import { Form, qs } from '../lib/validate.ts';
-import { activeTypes, createMember, customFields, getType, memberName, nextPeriod, setMemberStatus, subscriptionState, type Member, type MemberType } from '../services/members.ts';
+import { activeTypes, createMember, customFields, getMember, getType, memberName, nextPeriod, setMemberStatus, subscriptionState, type Member, type MemberType } from '../services/members.ts';
 import { createPaymentRequest, fulfillRequest, getRequestByToken, renewalRequest } from '../services/payments.ts';
 import { publicPage } from '../views/layout.ts';
 import { memberFields, parseMember } from '../views/memberForm.ts';
-import { badge, card, checkbox, csrf, empty, field, icon, input, moneyInputField, textarea } from '../views/ui.ts';
+import { badge, card, checkbox, csrf, empty, field, icon, input, moneyInputField, prefillBox, textarea } from '../views/ui.ts';
 
 const r = Router();
 
@@ -38,6 +39,9 @@ async function signupPage(req: Request, res: Response, m: Partial<Member> = {}, 
     return publicPage(req, res, 'Adhésion', empty('Adhésions fermées', "Les adhésions en ligne ne sont pas ouvertes pour le moment. Contactez l'association.", s.org_email ? html`<a class="btn btn-secondary" href="mailto:${s.org_email}">${s.org_email}</a>` : ''));
   }
   const hasFree = types.some((t) => t.free_amount);
+  // Arrivée depuis le portail : ses coordonnées sont proposées (page privée, jamais mise en cache)
+  const prefill = readPortalPrefill(req);
+  if (prefill) res.setHeader('Cache-Control', 'private, no-store');
   const body = html`
     <div class="hero">
       <h1>Devenir membre de ${s.org_name}</h1>
@@ -53,7 +57,7 @@ async function signupPage(req: Request, res: Response, m: Partial<Member> = {}, 
     ${Object.keys(errors).length ? html`<div class="flash flash-error"><span>Veuillez corriger les champs signalés.</span></div>` : ''}
     <form method="post" action="/adhesion" class="card card-body stack form-public" novalidate>
       ${csrf(req)}${HONEYPOT}
-      ${await memberFields({ mode: 'public', m, types, errors, fields: await customFields(true) })}
+      ${await memberFields({ mode: 'public', m, types, errors, fields: await customFields(true), prefill })}
       ${hasFree ? field('Montant de cotisation (si montant libre)', moneyInputField('amount', extra.amount ?? ''), { error: errors.amount, hint: 'Laissez vide pour le montant standard.' }) : ''}
       <fieldset class="form-section"><legend>Consentement</legend>
         ${checkbox('consent', extra.consent, html`J'accepte que mes données soient traitées par ${s.org_name} pour la gestion de mon adhésion, conformément à la <a href="/confidentialite" target="_blank">politique de protection des données</a>.`)}
@@ -86,6 +90,7 @@ r.post('/adhesion', async (req, res) => {
     if (a !== null) amount = a;
   }
   if (!f.ok || !type) return void res.status(400).send(await signupPage(req, res, data, f.errors, { amount: f.raw('amount'), consent }));
+  clearPortalPrefill(res); // demande valable : les coordonnées du portail ne sont plus utiles
 
   const s = settings();
   // Adresse déjà connue : pas de doublon, on renvoie un lien de renouvellement (sans révéler l'existence du compte à l'écran)
@@ -288,21 +293,45 @@ r.post('/agenda/:slug', async (req, res) => {
 // ---------------------------------------------------------------------------
 // Dons en ligne
 // ---------------------------------------------------------------------------
-function donatePage(req: Request, res: Response, errors: Record<string, string> = {}, v: Record<string, string> = {}): string {
+/**
+ * Coordonnées proposées au donateur (remplies seulement s'il clique) : sa fiche s'il est connecté
+ * comme membre, sinon celles du portail s'il en arrive, sinon le nom et l'e-mail de son compte.
+ */
+async function donorPrefill(req: Request): Promise<SafeHtml | null> {
+  const u = req.user && !req.mfaPending ? req.user : null;
+  const m = u?.member_id ? await getMember(u.member_id) : undefined;
+  if (m && !m.anonymized_at) {
+    return prefillBox('Vous êtes connecté(e) : vous pouvez reprendre les coordonnées de votre fiche membre.', 'Remplir avec mes coordonnées', {
+      name: [m.first_name, m.last_name].filter(Boolean).join(' ') || m.company, email: m.email, address: m.address, postal_code: m.postal_code, city: m.city,
+    });
+  }
+  const p = readPortalPrefill(req);
+  if (p) {
+    return prefillBox('Vous êtes inscrit(e) sur le portail : vous pouvez reprendre les coordonnées que vous y avez saisies.', 'Remplir avec mes coordonnées du portail', {
+      name: p.name, email: p.email, address: p.address, postal_code: p.postal_code, city: p.city,
+    });
+  }
+  if (u) return prefillBox('Vous êtes connecté(e) : vous pouvez reprendre le nom et l’e-mail de votre compte.', 'Remplir avec mes coordonnées', { name: u.name, email: u.email });
+  return null;
+}
+
+async function donatePage(req: Request, res: Response, errors: Record<string, string> = {}, v: Record<string, string> = {}): Promise<string> {
   const s = settings();
   const approved = s.org_tax_approved === '1';
+  const prefill = await donorPrefill(req);
+  if (prefill) res.setHeader('Cache-Control', 'private, no-store'); // page personnelle : jamais mise en cache
   return publicPage(req, res, 'Faire un don', html`
     <div class="hero"><h1>Soutenir ${s.org_name}</h1><p>Chaque don nous aide à poursuivre notre mission.${approved ? ' Les dons de 40 € ou plus par année civile donnent droit à une réduction d’impôt de 45 %.' : ''}</p></div>
     <form method="post" action="/soutenir" class="card card-body stack form-public">${csrf(req)}${HONEYPOT}
       <div class="amount-picks">${[10, 25, 50, 100, 250].map((a) => html`<button type="button" class="pick" data-amount="${a}">${a} €</button>`)}</div>
       ${field('Montant du don', moneyInputField('amount', v.amount ?? '', true), { required: true, error: errors.amount })}
+      ${prefill}
       <div class="grid-2">
         ${field('Nom complet', input('name', v.name, { required: true, autocomplete: 'name', maxlength: 120 }), { required: true, error: errors.name })}
         ${field('E-mail', input('email', v.email, { type: 'email', required: true, autocomplete: 'email' }), { required: true, error: errors.email })}
       </div>
       ${field('Adresse', input('address', v.address, { autocomplete: 'street-address' }))}
       <div class="grid-2">${field('Code postal', input('postal_code', v.postal_code, { maxlength: 12 }))}${field('Localité', input('city', v.city, { maxlength: 100 }))}</div>
-      ${approved ? field('N° de registre national (pour l’attestation fiscale)', input('national_id', v.national_id, { maxlength: 20, autocomplete: 'off' }), { error: errors.national_id, hint: 'Facultatif. Obligatoire pour recevoir une attestation fiscale (dons ≥ 40 €/an). Donnée chiffrée.' }) : ''}
       ${field('Message (facultatif)', textarea('note', v.note, 2, 500))}
       ${checkbox('anonymous', v.anonymous, 'Je souhaite que mon don reste anonyme dans nos communications')}
       ${checkbox('consent', v.consent, html`J'accepte le traitement de mes données pour la gestion de mon don (<a href="/confidentialite" target="_blank">en savoir plus</a>).`)}
@@ -320,16 +349,14 @@ r.post('/soutenir', async (req, res) => {
   const amount = f.money('amount', { required: true, min: 100 });
   const name = f.text('name', { required: true, max: 120 });
   const email = f.email('email', { required: true });
-  const nid = f.text('national_id', { max: 20 });
-  if (nid && !isValidNationalId(nid)) f.error('national_id', 'Numéro de registre national invalide.');
   if (!f.bool('consent')) f.error('consent', 'Votre consentement est nécessaire.');
   if (!f.ok) return void res.status(400).send(await donatePage(req, res, f.errors, f.body as Record<string, string>));
   const member = await get<{ id: number }>("SELECT id FROM members WHERE email = ? AND anonymized_at IS NULL LIMIT 1", email);
   const donationId = (await run(
-    `INSERT INTO donations (ref, member_id, donor_name, donor_email, donor_address, donor_postal_code, donor_city, donor_national_id_enc, amount_cents, date, status, note, anonymous)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'promise', ?, ?)`,
+    `INSERT INTO donations (ref, member_id, donor_name, donor_email, donor_address, donor_postal_code, donor_city, amount_cents, date, status, note, anonymous)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'promise', ?, ?)`,
     await nextRef('donation', setting('donation_prefix') || 'DON'), member?.id ?? null, name, email, f.text('address'), f.text('postal_code', { max: 12 }), f.text('city', { max: 100 }),
-    nid ? encrypt(nid.replace(/\D/g, '')) : null, amount, today(), f.text('note', { max: 500 }), f.bool('anonymous'),
+    amount, today(), f.text('note', { max: 500 }), f.bool('anonymous'),
   )).id;
   await audit(req, 'donation.public', 'donation', donationId);
   const pr = await createPaymentRequest({ purpose: 'donation', refId: donationId, memberId: member?.id, email, amountCents: amount!, description: `Don à ${setting('org_name')} — ${name}`, validDays: 30 });

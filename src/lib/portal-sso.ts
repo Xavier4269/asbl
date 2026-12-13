@@ -1,4 +1,8 @@
+import type { Request, Response } from 'express';
 import { config } from '../config.ts';
+import { clearCookie, parseCookies, setCookie } from './auth.ts';
+import { COUNTRIES } from './format.ts';
+import { decrypt, encrypt } from './security.ts';
 
 /**
  * Connexion unique via le portail (Supabase Auth du portail).
@@ -8,11 +12,32 @@ import { config } from '../config.ts';
  */
 export type PortalRole = 'super_admin' | 'admin_app' | 'gestionnaire' | 'membre' | 'client' | 'prospect' | 'affilie';
 
+/** Coordonnées telles que le portail les enregistre (profils et métadonnées du compte). */
+const COORDS = ['nom', 'prenom', 'nom_famille', 'telephone', 'adresse_rue', 'adresse_code_postal', 'adresse_ville', 'adresse_pays'] as const;
+type PortalCoords = Partial<Record<(typeof COORDS)[number], unknown>>;
+
 export interface PortalIdentity {
+  /** Identifiant Supabase de l'utilisateur sur le portail. */
+  uid: string;
   email: string;
   name: string;
   /** Rôle de l'utilisateur pour cette application (ou super_admin), sinon null. */
   role: PortalRole | null;
+  /** Coordonnées saisies à l'inscription sur le portail (métadonnées du compte). */
+  coords: PortalCoords;
+}
+
+/** Coordonnées du portail converties aux champs de la fiche adhérent (chaîne vide si inconnue). */
+export interface PortalContact {
+  /** « Prénom Nom », comme le portail l'affiche. */
+  name: string;
+  email: string;
+  phone: string;
+  mobile: string;
+  address: string;
+  postal_code: string;
+  city: string;
+  country: string;
 }
 
 export const portalEnabled = (): boolean => Boolean(config.portal.supabaseUrl && config.portal.supabaseKey);
@@ -37,7 +62,7 @@ const RANK: Record<string, number> = { super_admin: 5, admin_app: 4, gestionnair
 
 export async function verifyPortalToken(token: string): Promise<PortalIdentity> {
   if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token) || token.length > 4096) throw new PortalTokenError();
-  const user = await call<{ id: string; email?: string; email_confirmed_at?: string | null; user_metadata?: { nom?: string } }>('/auth/v1/user', token);
+  const user = await call<{ id: string; email?: string; email_confirmed_at?: string | null; user_metadata?: { nom?: string } & PortalCoords }>('/auth/v1/user', token);
   if (!user?.id || !user.email) throw new PortalTokenError();
   if (!user.email_confirmed_at) throw new PortalTokenError();
 
@@ -51,9 +76,73 @@ export async function verifyPortalToken(token: string): Promise<PortalIdentity> 
     .filter((r) => r.app === config.portal.appCode || (r.app === '*' && r.role === 'super_admin'))
     .sort((a, b) => (RANK[b.role] ?? 0) - (RANK[a.role] ?? 0));
 
+  const meta = user.user_metadata ?? {};
   return {
+    uid: user.id,
     email: user.email.toLowerCase(),
-    name: (profils[0]?.nom || user.user_metadata?.nom || user.email.split('@')[0]).slice(0, 120),
+    name: (profils[0]?.nom || meta.nom || user.email.split('@')[0]).slice(0, 120),
     role: (mine[0]?.role as PortalRole) ?? null,
+    coords: Object.fromEntries(COORDS.map((k) => [k, meta[k]])),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Coordonnées du portail, pour pré-remplir le formulaire d'adhésion sur demande
+// ---------------------------------------------------------------------------
+const MOBILE = /^\+(?:324|33[67]|3526|316)/; // GSM belges, français, luxembourgeois, néerlandais
+
+/** Convertit les coordonnées du portail vers les champs de la fiche adhérent. */
+export function contactFromPortal(email: string, c: PortalCoords): PortalContact {
+  const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const tel = s(c.telephone, 30).replace(/[^\d+]/g, '');
+  const pays = s(c.adresse_pays, 2).toUpperCase();
+  return {
+    name: ([s(c.prenom, 60), s(c.nom_famille, 60)].filter(Boolean).join(' ') || s(c.nom, 120)).slice(0, 120),
+    email,
+    phone: MOBILE.test(tel) ? '' : tel,
+    mobile: MOBILE.test(tel) ? tel : '',
+    address: s(c.adresse_rue, 200),
+    postal_code: s(c.adresse_code_postal, 12),
+    city: s(c.adresse_ville, 100),
+    country: !pays ? '' : Object.hasOwn(COUNTRIES, pays) ? pays : 'OTHER',
+  };
+}
+
+/**
+ * Coordonnées de l'utilisateur : la table profils du portail fait référence ; si elle ne les
+ * expose pas (migration des coordonnées absente, droits), on garde celles de l'inscription.
+ * Ne fait jamais échouer la connexion.
+ */
+export async function portalContact(token: string, id: PortalIdentity): Promise<PortalContact> {
+  let profil: PortalCoords = {};
+  try {
+    const rows = await call<PortalCoords[]>(`/rest/v1/profils?select=${COORDS.join(',')}&id=eq.${encodeURIComponent(id.uid)}`, token);
+    profil = rows[0] ?? {};
+  } catch {
+    /* métadonnées du compte seulement */
+  }
+  const filled = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+  return contactFromPortal(id.email, Object.fromEntries(COORDS.map((k) => [k, filled(profil[k]) ? profil[k] : id.coords[k]])));
+}
+
+// Gardées 30 minutes dans un cookie chiffré (AES-GCM) : la page d'adhésion les propose,
+// sans les écrire dans les champs tant que la personne ne clique pas sur le bouton.
+const PREFILL_COOKIE = 'socius_portal_prefill';
+const PREFILL_TTL = 30 * 60;
+
+export function savePortalPrefill(res: Response, c: PortalContact): void {
+  setCookie(res, PREFILL_COOKIE, encrypt(JSON.stringify({ ...c, exp: Date.now() + PREFILL_TTL * 1000 }))!, PREFILL_TTL);
+}
+
+export function readPortalPrefill(req: Request): PortalContact | null {
+  const value = parseCookies(req)[PREFILL_COOKIE];
+  if (!value) return null;
+  try {
+    const { exp, ...c } = JSON.parse(decrypt(value)) as PortalContact & { exp: number };
+    return exp > Date.now() && typeof c.email === 'string' ? c : null;
+  } catch {
+    return null; // cookie altéré ou clé changée
+  }
+}
+
+export const clearPortalPrefill = (res: Response): void => clearCookie(res, PREFILL_COOKIE);
