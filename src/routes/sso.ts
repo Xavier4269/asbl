@@ -4,7 +4,7 @@ import { get, run } from '../db/index.ts';
 import { audit, createSession, destroySession, flash, rateLimited, type Role, type User } from '../lib/auth.ts';
 import { sqlNow } from '../lib/format.ts';
 import { html } from '../lib/html.ts';
-import { PortalTokenError, portalEnabled, verifyPortalToken, type PortalRole } from '../lib/portal-sso.ts';
+import { PortalTokenError, portalContact, portalEnabled, savePortalPrefill, verifyPortalToken, type PortalRole } from '../lib/portal-sso.ts';
 import { memberName, type Member } from '../services/members.ts';
 import { authPage } from '../views/layout.ts';
 import { csrf } from '../views/ui.ts';
@@ -40,8 +40,8 @@ r.get('/sso', (req, res) => {
   // Page vide : aucune fenêtre ne s'affiche, le formulaire est envoyé aussitôt par /static/app.js
   res.send(String(html`<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>…</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js?v=3" defer></script></head>
+<title>…</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/static/app.css?v=4">
+<script src="/static/app.js?v=4" defer></script></head>
 <body><form method="post" action="/sso" data-sso hidden>${csrf(req)}<input type="hidden" name="access_token" value=""></form>
 <noscript><p style="padding:24px">Activez JavaScript pour vous connecter via le portail.</p></noscript></body></html>`));
 });
@@ -97,7 +97,9 @@ r.post('/sso', async (req, res) => {
       // Membre : la fiche adhérent doit exister (même e-mail) pour ouvrir l'espace membre
       const m = await get<Member>('SELECT * FROM members WHERE email = ? ORDER BY id DESC LIMIT 1', id.email);
       if (!m) {
-        flash(res, 'info', "Aucune fiche adhérent n'est liée à votre e-mail. Complétez votre adhésion avec la même adresse e-mail, puis rouvrez l'espace depuis le portail.");
+        // Le formulaire d'adhésion proposera de reprendre les coordonnées du portail (sur demande)
+        savePortalPrefill(res, await portalContact(token, id));
+        flash(res, 'info', "Aucune fiche adhérent n'est liée à votre e-mail. Complétez votre adhésion avec la même adresse e-mail (vos coordonnées du portail peuvent être reprises d'un clic), puis rouvrez l'espace depuis le portail.");
         return void res.redirect('/adhesion');
       }
       const linked = await get<{ id: number }>('SELECT id FROM users WHERE member_id = ?', m.id);

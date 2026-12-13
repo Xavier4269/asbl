@@ -35,6 +35,30 @@
     if (t.closest('[data-back]')) { if (history.length > 1) history.back(); else window.close(); return; }
     if (t.closest('[data-toggle-sidebar]')) { document.getElementById('sidebar').classList.toggle('open'); return; }
 
+    // Adhésion, don : reprendre des coordonnées déjà connues (seulement si la personne le demande).
+    // Le serveur choisit les champs à remplir ; seuls ceux présents dans le formulaire le sont.
+    var prefill = t.closest('[data-prefill]');
+    if (prefill) {
+      var data;
+      try { data = JSON.parse(prefill.getAttribute('data-prefill')); } catch (err) { return; }
+      var form = prefill.closest('form');
+      var filled = 0;
+      Object.keys(data).forEach(function (name) {
+        var el = form && form.elements[name];
+        var v = data[name];
+        if (!el || !el.tagName || typeof v !== 'string' || !v) return;
+        if (el.tagName === 'SELECT' && !Array.prototype.some.call(el.options, function (o) { return o.value === v; })) return;
+        el.value = v;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.classList.add('is-prefilled');
+        filled++;
+      });
+      var status = prefill.parentElement.querySelector('.prefill-status');
+      if (status) status.textContent = filled ? 'Coordonnées reprises : vérifiez-les avant d’envoyer.' : 'Aucune coordonnée à reprendre.';
+      return;
+    }
+
     // Montants suggérés (page de don)
     var pick = t.closest('.pick[data-amount]');
     if (pick) {
@@ -64,6 +88,11 @@
   document.addEventListener('change', function (e) {
     if (e.target.matches('[data-autosubmit]')) e.target.form && e.target.form.submit();
     if (e.target.name === 'nature') toggleNature();
+  });
+
+  // Un champ repris du portail perd sa surbrillance dès que la personne le modifie
+  document.addEventListener('input', function (e) {
+    if (e.isTrusted && e.target.classList) e.target.classList.remove('is-prefilled');
   });
 
   // Champs « personne morale » affichés seulement si utile

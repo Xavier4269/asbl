@@ -32,7 +32,7 @@ Socius peut accepter la connexion du portail commun (Supabase Auth) : un seul id
 3. Correspondance des rôles pour un compte créé automatiquement :
    - `super_admin` ou `admin_app` → Administrateur ;
    - `gestionnaire` → Lecture seule (à ajuster dans Utilisateurs) ;
-   - `membre` → Espace membre, à condition qu'une fiche adhérent porte le même e-mail (sinon redirection vers le formulaire d'adhésion).
+   - `membre` → Espace membre, à condition qu'une fiche adhérent porte le même e-mail (sinon redirection vers le formulaire d'adhésion, où un bouton « Remplir avec mes coordonnées du portail » reprend, si la personne le souhaite, l'e-mail, le téléphone et l'adresse saisis sur le portail ; ces données sont gardées 30 minutes dans un cookie chiffré). La page de don `/soutenir` propose le même bouton : coordonnées de la fiche membre si la personne est connectée, sinon celles du portail.
 
    Un compte Socius déjà existant (même e-mail) garde son rôle Socius. Sans rôle sur `association` dans le portail, l'accès est refusé. La double authentification Socius reste appliquée.
 

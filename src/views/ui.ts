@@ -55,6 +55,19 @@ export const icon = (name: string, cls = 'icon'): SafeHtml =>
 // ---------------------------------------------------------------------------
 // Briques de mise en page
 // ---------------------------------------------------------------------------
+/**
+ * Propose de remplir le formulaire avec des coordonnées déjà connues (portail, fiche membre).
+ * Rien n'est écrit dans les champs tant que la personne ne clique pas (voir data-prefill dans app.js).
+ */
+export function prefillBox(text: string, label: string, data: Record<string, string | null | undefined>): SafeHtml {
+  const values = Object.fromEntries(Object.entries(data).filter(([, v]) => typeof v === 'string' && v.trim() !== ''));
+  return html`<div class="prefill">
+    <p>${text}</p>
+    <button class="btn btn-secondary btn-sm" type="button" data-prefill="${JSON.stringify(values)}">${icon('download')}${label}</button>
+    <span class="prefill-status" role="status" aria-live="polite"></span>
+  </div>`;
+}
+
 export function pageHeader(title: string, opts: { subtitle?: unknown; actions?: unknown; crumbs?: [string, string][] } = {}): SafeHtml {
   return html`<div class="page-head">
     <div>
