@@ -119,7 +119,7 @@ ${head(title, org)}
         : html`<div></div>`}
       <div class="topbar-actions">
         ${can(user, 'members:write') ? html`<a class="btn btn-primary btn-sm" href="/adherents/nouveau">${icon('plus')}Nouvel adhérent</a>` : ''}
-        <a class="icon-btn" href="/adhesion" target="_blank" rel="noopener" title="Formulaire public d'adhésion">${icon('globe')}</a>
+        <a class="btn btn-secondary btn-sm" href="/adhesion" target="_blank" rel="noopener">${icon('globe')}<span>Formulaire public d'adhésion</span></a>
         ${config.portal.url ? html`<a class="btn btn-secondary btn-sm" href="${config.portal.url}" title="Retour au portail">${icon('arrow')}Portail</a>` : ''}
       </div>
     </header>
