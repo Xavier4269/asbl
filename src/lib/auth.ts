@@ -213,7 +213,8 @@ export function csrfMiddleware(req: Request, res: Response, next: NextFunction):
   // La déconnexion ne doit jamais échouer : si la session a déjà expiré ou a été fermée par le
   // portail (déconnexion unique), le jeton de la page n'est plus valable. Se déconnecter sans jeton
   // ne présente pas de risque (la même action existe déjà en GET via /sso/deconnexion).
-  if (req.path === '/deconnexion') return next();
+  // L'appel du portail (/sso/deconnexion-portail) est authentifié par son jeton, sans cookie.
+  if (req.path === '/deconnexion' || req.path === '/sso/deconnexion-portail') return next();
   const isMultipart = String(req.headers['content-type'] || '').startsWith('multipart/form-data');
   if (isMultipart) {
     // Vérifié après l'analyse du formulaire par csrfAfterUpload ; refusé ailleurs.
