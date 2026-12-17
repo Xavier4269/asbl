@@ -11,6 +11,8 @@ import { checkbox, field, input, prefillBox, regionInput, select, textarea } fro
 export type Mode = 'admin' | 'public' | 'portal';
 
 export const CIVILITIES: [string, string][] = [['', '—'], ['M.', 'M.'], ['Mme', 'Mme'], ['Mx', 'Mx']];
+/** Choix « Je suis » : adhésion et don. */
+export const NATURES: [string, string][] = [['physique', 'Une personne'], ['morale', 'Une organisation (personne morale)']];
 export const countryOptions = Object.entries(COUNTRIES) as [string, string][];
 
 /** Champs personnalisés (fiches personnalisables). */
@@ -61,13 +63,16 @@ export async function memberFields(opts: {
   const e = (k: string) => errors[k];
   // Adhésion publique : adresse complète et un numéro de téléphone (fixe ou GSM) obligatoires
   const pub = mode === 'public';
+  // Le bloc organisation n'apparaît que pour une personne morale (choix « Je suis ») ; l'espace membre
+  // n'a pas ce choix et l'affiche toujours : obligatoire seulement si la fiche est celle d'une organisation
+  const companyRequired = mode !== 'portal' || m.nature === 'morale';
   const custom = JSON.parse(m.custom_json || '{}') as Record<string, unknown>;
   const tags = mode === 'admin' ? await all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label') : [];
 
   return html`
     ${mode !== 'portal' ? html`<fieldset class="form-section"><legend>Adhésion</legend><div class="grid-2">
       ${field("Type d'adhésion", select('type_id', opts.types.map((t) => [t.id, t.label]), m.type_id, { required: true }), { required: true, error: e('type_id') })}
-      ${field('Je suis', select('nature', [['physique', 'Une personne'], ['morale', 'Une organisation (personne morale)']], m.nature ?? 'physique'), { error: e('nature') })}
+      ${field('Je suis', select('nature', NATURES, m.nature ?? 'physique', { required: true }), { required: true, error: e('nature') })}
     </div></fieldset>` : ''}
 
     <fieldset class="form-section"><legend>Identité</legend>
@@ -77,7 +82,7 @@ export async function memberFields(opts: {
         ${field('Nom', input('last_name', m.last_name, { required: true, autocomplete: 'family-name', maxlength: 100 }), { required: true, error: e('last_name') })}
       </div>
       <div class="grid-2" data-nature="morale">
-        ${field('Organisation / raison sociale', input('company', m.company, { autocomplete: 'organization' }), { error: e('company'), hint: 'Obligatoire pour une personne morale.' })}
+        ${field('Organisation / raison sociale', input('company', m.company, { autocomplete: 'organization' }), { required: companyRequired, error: e('company'), hint: 'Obligatoire pour une personne morale.' })}
         ${field("N° d'entreprise (BCE)", input('company_number', m.company_number, { placeholder: '0123.456.789', maxlength: 20 }), { error: e('company_number') })}
       </div>
       <div class="grid-2">
@@ -135,7 +140,7 @@ export function parseMember(f: Form, mode: Mode, types: MemberType[], fields: Cu
     const type = types.find((t) => t.id === typeId);
     if (!type) f.error('type_id', "Type d'adhésion invalide.");
     data.type_id = typeId ?? undefined;
-    data.nature = f.oneOf('nature', ['physique', 'morale'] as const) ?? 'physique';
+    data.nature = f.oneOf('nature', ['physique', 'morale'] as const, { required: true }) ?? 'physique';
     if (type && type.nature !== 'both' && type.nature !== data.nature) {
       f.error('nature', type.nature === 'morale' ? 'Ce type est réservé aux personnes morales.' : 'Ce type est réservé aux personnes physiques.');
     }
