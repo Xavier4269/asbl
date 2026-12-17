@@ -121,6 +121,15 @@ export function initials(name: string): string {
     .join('');
 }
 
+/**
+ * « Prénom Nom » → [prénom, nom] quand seul le nom complet est connu : le premier mot est pris
+ * pour le prénom, le reste pour le nom (un seul mot : le nom). Sert à pré-remplir, la personne vérifie.
+ */
+export function splitFullName(full: string | null | undefined): [string, string] {
+  const words = (full ?? '').trim().split(/\s+/).filter(Boolean);
+  return words.length < 2 ? ['', words[0] ?? ''] : [words[0]!, words.slice(1).join(' ')];
+}
+
 export const COUNTRIES: Record<string, string> = {
   BE: 'Belgique', FR: 'France', LU: 'Luxembourg', NL: 'Pays-Bas', DE: 'Allemagne', CH: 'Suisse',
   IT: 'Italie', ES: 'Espagne', PT: 'Portugal', GB: 'Royaume-Uni', MA: 'Maroc', CD: 'RD Congo', CA: 'Canada', OTHER: 'Autre',

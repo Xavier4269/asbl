@@ -4,7 +4,7 @@ import { config, stripeEnabled } from '../config.ts';
 import { all, get, nextRef, run, scalar, setting, settings } from '../db/index.ts';
 import { audit, flash, rateLimited } from '../lib/auth.ts';
 import { epcPayload, formatIban } from '../lib/belgium.ts';
-import { eur, fmtDate, fmtLocalDateTime, moneyInput, sqlNow, today } from '../lib/format.ts';
+import { COUNTRIES, eur, fmtDate, fmtLocalDateTime, moneyInput, splitFullName, sqlNow, today } from '../lib/format.ts';
 import { html, nl2br, raw, safeColor, type SafeHtml } from '../lib/html.ts';
 import { queueEmail } from '../lib/mailer.ts';
 import { clearPortalPrefill, readPortalPrefill } from '../lib/portal-sso.ts';
@@ -14,8 +14,8 @@ import { Form, qs } from '../lib/validate.ts';
 import { activeTypes, createMember, customFields, getMember, getType, memberName, nextPeriod, setMemberStatus, subscriptionState, type Member, type MemberType } from '../services/members.ts';
 import { createPaymentRequest, fulfillRequest, getRequestByToken, renewalRequest } from '../services/payments.ts';
 import { publicPage } from '../views/layout.ts';
-import { memberFields, parseMember } from '../views/memberForm.ts';
-import { badge, card, checkbox, csrf, empty, field, icon, input, moneyInputField, prefillBox, textarea } from '../views/ui.ts';
+import { countryOptions, memberFields, parseMember } from '../views/memberForm.ts';
+import { badge, card, checkbox, csrf, empty, field, icon, input, moneyInputField, prefillBox, regionInput, select, textarea } from '../views/ui.ts';
 
 const r = Router();
 
@@ -59,7 +59,7 @@ async function signupPage(req: Request, res: Response, m: Partial<Member> = {}, 
       ${csrf(req)}${HONEYPOT}
       ${await memberFields({ mode: 'public', m, types, errors, fields: await customFields(true), prefill })}
       ${hasFree ? field('Montant de cotisation (si montant libre)', moneyInputField('amount', extra.amount ?? ''), { error: errors.amount, hint: 'Laissez vide pour le montant standard.' }) : ''}
-      <fieldset class="form-section"><legend>Consentement</legend>
+      <fieldset class="form-section"><legend>Consentement<em class="req" aria-hidden="true">*</em></legend>
         ${checkbox('consent', extra.consent, html`J'accepte que mes données soient traitées par ${s.org_name} pour la gestion de mon adhésion, conformément à la <a href="/confidentialite" target="_blank">politique de protection des données</a>.`)}
         ${errors.consent ? html`<span class="field-error">${errors.consent}</span>` : ''}
       </fieldset>
@@ -302,16 +302,19 @@ async function donorPrefill(req: Request): Promise<SafeHtml | null> {
   const m = u?.member_id ? await getMember(u.member_id) : undefined;
   if (m && !m.anonymized_at) {
     return prefillBox('Vous êtes connecté(e) : vous pouvez reprendre les coordonnées de votre fiche membre.', 'Remplir avec mes coordonnées', {
-      name: [m.first_name, m.last_name].filter(Boolean).join(' ') || m.company, email: m.email, address: m.address, postal_code: m.postal_code, city: m.city,
+      first_name: m.first_name, last_name: m.last_name || m.company, email: m.email, address: m.address, postal_code: m.postal_code, city: m.city, region: m.region, country: m.country,
     });
   }
   const p = readPortalPrefill(req);
   if (p) {
     return prefillBox('Vous êtes inscrit(e) sur le portail : vous pouvez reprendre les coordonnées que vous y avez saisies.', 'Remplir avec mes coordonnées du portail', {
-      name: p.name, email: p.email, address: p.address, postal_code: p.postal_code, city: p.city,
+      first_name: p.first_name, last_name: p.last_name, email: p.email, address: p.address, postal_code: p.postal_code, city: p.city, country: p.country,
     });
   }
-  if (u) return prefillBox('Vous êtes connecté(e) : vous pouvez reprendre le nom et l’e-mail de votre compte.', 'Remplir avec mes coordonnées', { name: u.name, email: u.email });
+  if (u) {
+    const [first_name, last_name] = splitFullName(u.name);
+    return prefillBox('Vous êtes connecté(e) : vous pouvez reprendre le nom et l’e-mail de votre compte.', 'Remplir avec mes coordonnées', { first_name, last_name, email: u.email });
+  }
   return null;
 }
 
@@ -327,14 +330,19 @@ async function donatePage(req: Request, res: Response, errors: Record<string, st
       ${field('Montant du don', moneyInputField('amount', v.amount ?? '', true), { required: true, error: errors.amount })}
       ${prefill}
       <div class="grid-2">
-        ${field('Nom complet', input('name', v.name, { required: true, autocomplete: 'name', maxlength: 120 }), { required: true, error: errors.name })}
-        ${field('E-mail', input('email', v.email, { type: 'email', required: true, autocomplete: 'email' }), { required: true, error: errors.email })}
+        ${field('Prénom', input('first_name', v.first_name, { required: true, autocomplete: 'given-name', maxlength: 60 }), { required: true, error: errors.first_name })}
+        ${field('Nom', input('last_name', v.last_name, { required: true, autocomplete: 'family-name', maxlength: 60 }), { required: true, error: errors.last_name })}
       </div>
+      ${field('E-mail', input('email', v.email, { type: 'email', required: true, autocomplete: 'email' }), { required: true, error: errors.email })}
       ${field('Adresse', input('address', v.address, { autocomplete: 'street-address' }))}
-      <div class="grid-2">${field('Code postal', input('postal_code', v.postal_code, { maxlength: 12 }))}${field('Localité', input('city', v.city, { maxlength: 100 }))}</div>
+      <div class="grid-2">${field('Code postal', input('postal_code', v.postal_code, { autocomplete: 'postal-code', maxlength: 12 }))}${field('Localité', input('city', v.city, { autocomplete: 'address-level2', maxlength: 100 }))}</div>
+      <div class="grid-2">
+        ${field('Région', regionInput('region', v.region), { error: errors.region })}
+        ${field('Pays', select('country', countryOptions, v.country ?? 'BE', { required: true }), { required: true, error: errors.country })}
+      </div>
       ${field('Message (facultatif)', textarea('note', v.note, 2, 500))}
       ${checkbox('anonymous', v.anonymous, 'Je souhaite que mon don reste anonyme dans nos communications')}
-      ${checkbox('consent', v.consent, html`J'accepte le traitement de mes données pour la gestion de mon don (<a href="/confidentialite" target="_blank">en savoir plus</a>).`)}
+      ${checkbox('consent', v.consent, html`J'accepte le traitement de mes données pour la gestion de mon don (<a href="/confidentialite" target="_blank">en savoir plus</a>).<em class="req" aria-hidden="true">*</em>`)}
       ${errors.consent ? html`<span class="field-error">${errors.consent}</span>` : ''}
       <button class="btn btn-primary btn-lg" type="submit">${icon('heart')}Continuer vers le paiement</button>
     </form>`);
@@ -347,16 +355,19 @@ r.post('/soutenir', async (req, res) => {
   if (await rateLimited(`donate:${req.clientIp}`, 10, 3600_000)) return void res.status(429).send(publicPage(req, res, 'Don', empty('Trop de demandes', 'Merci de réessayer plus tard.')));
   const f = new Form(req.body);
   const amount = f.money('amount', { required: true, min: 100 });
-  const name = f.text('name', { required: true, max: 120 });
+  const firstName = f.text('first_name', { required: true, max: 60 });
+  const lastName = f.text('last_name', { required: true, max: 60 });
+  const name = [firstName, lastName].filter(Boolean).join(' '); // le don garde « Prénom Nom » (reçus, attestations)
   const email = f.email('email', { required: true });
+  const country = f.oneOf('country', Object.keys(COUNTRIES), { required: true });
   if (!f.bool('consent')) f.error('consent', 'Votre consentement est nécessaire.');
   if (!f.ok) return void res.status(400).send(await donatePage(req, res, f.errors, f.body as Record<string, string>));
   const member = await get<{ id: number }>("SELECT id FROM members WHERE email = ? AND anonymized_at IS NULL LIMIT 1", email);
   const donationId = (await run(
-    `INSERT INTO donations (ref, member_id, donor_name, donor_email, donor_address, donor_postal_code, donor_city, amount_cents, date, status, note, anonymous)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'promise', ?, ?)`,
+    `INSERT INTO donations (ref, member_id, donor_name, donor_email, donor_address, donor_postal_code, donor_city, donor_region, donor_country, amount_cents, date, status, note, anonymous)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'promise', ?, ?)`,
     await nextRef('donation', setting('donation_prefix') || 'DON'), member?.id ?? null, name, email, f.text('address'), f.text('postal_code', { max: 12 }), f.text('city', { max: 100 }),
-    amount, today(), f.text('note', { max: 500 }), f.bool('anonymous'),
+    f.text('region', { max: 100 }), country, amount, today(), f.text('note', { max: 500 }), f.bool('anonymous'),
   )).id;
   await audit(req, 'donation.public', 'donation', donationId);
   const pr = await createPaymentRequest({ purpose: 'donation', refId: donationId, memberId: member?.id, email, amountCents: amount!, description: `Don à ${setting('org_name')} — ${name}`, validDays: 30 });

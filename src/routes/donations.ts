@@ -3,7 +3,7 @@ import { all, get, nextRef, run, scalar, setting, settings, tx } from '../db/ind
 import { audit, can, flash, NotFoundError, requirePerm } from '../lib/auth.ts';
 import { isValidNationalId } from '../lib/belgium.ts';
 import { sendCsv } from '../lib/csv.ts';
-import { eur, fmtDate, moneyInput, num, today } from '../lib/format.ts';
+import { COUNTRIES, eur, fmtDate, moneyInput, num, today } from '../lib/format.ts';
 import { html } from '../lib/html.ts';
 import { queueEmail } from '../lib/mailer.ts';
 import { decrypt, encrypt, mask } from '../lib/security.ts';
@@ -26,7 +26,7 @@ const STATUS: Record<string, [string, Tone]> = {
 
 interface Donation {
   id: number; ref: string; member_id: number | null; donor_name: string; donor_company: string | null; donor_email: string | null;
-  donor_address: string | null; donor_postal_code: string | null; donor_city: string | null; donor_country: string | null;
+  donor_address: string | null; donor_postal_code: string | null; donor_city: string | null; donor_region: string | null; donor_country: string | null;
   donor_national_id_enc: string | null; amount_cents: number; date: string; status: string; project: string | null; note: string | null; anonymous: number; created_at: string;
 }
 
@@ -197,7 +197,7 @@ r.get('/:id', requirePerm('finance:read'), async (req, res) => {
         ${card('Donateur', html`<dl class="kv">
           <dt>Nom</dt><dd>${d.donor_name}${d.donor_company ? ` (${d.donor_company})` : ''}</dd>
           <dt>E-mail</dt><dd>${d.donor_email ?? '—'}</dd>
-          <dt>Adresse</dt><dd>${d.donor_address ?? '—'} ${d.donor_postal_code ?? ''} ${d.donor_city ?? ''}</dd>
+          <dt>Adresse</dt><dd>${d.donor_address ?? '—'} ${d.donor_postal_code ?? ''} ${d.donor_city ?? ''}${d.donor_region ? ` · ${d.donor_region}` : ''}${d.donor_country && d.donor_country !== 'BE' ? ` (${COUNTRIES[d.donor_country] ?? d.donor_country})` : ''}</dd>
           <dt>N° national</dt><dd>${nid ? html`<code>${mask(nid, 2)}</code>` : '—'}</dd>
           <dt>Fiche adhérent</dt><dd>${d.member_id ? html`<a href="/adherents/${d.member_id}">Voir</a>` : '—'}</dd>
           <dt>Projet</dt><dd>${d.project ?? '—'}</dd><dt>Anonyme</dt><dd>${d.anonymous ? 'Oui' : 'Non'}</dd>

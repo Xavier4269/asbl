@@ -19,6 +19,7 @@ export interface Member {
   address: string | null;
   postal_code: string | null;
   city: string | null;
+  region: string | null;
   country: string;
   birth_date: string | null;
   national_id_enc: string | null;
@@ -97,11 +98,11 @@ export async function createMember(data: Partial<Member> & { type_id: number }, 
     const ref = await nextRef('member', setting('member_ref_prefix') || 'ADH', false);
     const r = await run(
       `INSERT INTO members (ref, type_id, nature, civility, first_name, last_name, company, company_number, email, phone, mobile,
-        address, postal_code, city, country, birth_date, national_id_enc, iban_enc, status, public_profile, newsletter_consent,
+        address, postal_code, city, region, country, birth_date, national_id_enc, iban_enc, status, public_profile, newsletter_consent,
         gdpr_consent_at, joined_at, note_private, note_public, custom_json, card_token, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ref, data.type_id, data.nature ?? 'physique', data.civility, data.first_name, data.last_name, data.company, data.company_number,
-      data.email, data.phone, data.mobile, data.address, data.postal_code, data.city, data.country ?? 'BE', data.birth_date,
+      data.email, data.phone, data.mobile, data.address, data.postal_code, data.city, data.region ?? null, data.country ?? 'BE', data.birth_date,
       data.national_id_enc, data.iban_enc, data.status ?? 'draft', data.public_profile ?? 0, data.newsletter_consent ?? 0,
       data.gdpr_consent_at, data.joined_at ?? today(), data.note_private, data.note_public, data.custom_json ?? '{}', randomToken(18), source,
     );
@@ -194,7 +195,7 @@ export async function anonymizeMember(id: number): Promise<void> {
   await tx(async () => {
     await run(
       `UPDATE members SET civility = NULL, first_name = 'Anonyme', last_name = ref, company = NULL, company_number = NULL,
-        email = NULL, phone = NULL, mobile = NULL, address = NULL, postal_code = NULL, city = NULL, birth_date = NULL,
+        email = NULL, phone = NULL, mobile = NULL, address = NULL, postal_code = NULL, city = NULL, region = NULL, birth_date = NULL,
         national_id_enc = NULL, iban_enc = NULL, public_profile = 0, newsletter_consent = 0, note_private = NULL,
         note_public = NULL, custom_json = '{}', status = CASE WHEN status IN ('draft','active') THEN 'resigned' ELSE status END,
         resigned_at = COALESCE(resigned_at, to_char(now(), 'YYYY-MM-DD')), anonymized_at = ?, deletion_requested_at = NULL, updated_at = ? WHERE id = ?`,
