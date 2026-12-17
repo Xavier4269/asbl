@@ -148,10 +148,10 @@ r.get('/export.csv', requirePerm('members:read'), async (req, res) => {
   for (const t of tagRows) tagsOf.set(t.member_id, [...(tagsOf.get(t.member_id) ?? []), t.label]);
   await audit(req, 'member.export_csv', 'member', null, { count: rows.length });
   sendCsv(res, `adherents-${today()}.csv`,
-    ['Référence', 'Type', 'Nature', 'Statut', 'Civilité', 'Prénom', 'Nom', 'Organisation', 'N° BCE', 'E-mail', 'Téléphone', 'GSM', 'Adresse', 'Code postal', 'Localité', 'Pays', 'Date de naissance', "Date d'adhésion", 'Fin de cotisation', 'Newsletter', 'Annuaire public', 'Catégories', ...cfs.map((c) => c.label)],
+    ['Référence', 'Type', 'Nature', 'Statut', 'Civilité', 'Prénom', 'Nom', 'Organisation', 'N° BCE', 'E-mail', 'Téléphone', 'GSM', 'Adresse', 'Code postal', 'Localité', 'Région', 'Pays', 'Date de naissance', "Date d'adhésion", 'Fin de cotisation', 'Newsletter', 'Annuaire public', 'Catégories', ...cfs.map((c) => c.label)],
     rows.map((m) => {
       const custom = JSON.parse(m.custom_json || '{}') as Record<string, unknown>;
-      return [m.ref, m.type_label, m.nature, MEMBER_STATUS[m.status][0], m.civility, m.first_name, m.last_name, m.company, m.company_number, m.email, m.phone, m.mobile, m.address, m.postal_code, m.city, m.country, m.birth_date, m.joined_at, m.subscription_end, m.newsletter_consent ? 'oui' : 'non', m.public_profile ? 'oui' : 'non', (tagsOf.get(m.id) ?? []).join(', '), ...cfs.map((c) => (custom[c.key] === true ? 'oui' : custom[c.key] === false ? 'non' : custom[c.key] ?? ''))];
+      return [m.ref, m.type_label, m.nature, MEMBER_STATUS[m.status][0], m.civility, m.first_name, m.last_name, m.company, m.company_number, m.email, m.phone, m.mobile, m.address, m.postal_code, m.city, m.region, m.country, m.birth_date, m.joined_at, m.subscription_end, m.newsletter_consent ? 'oui' : 'non', m.public_profile ? 'oui' : 'non', (tagsOf.get(m.id) ?? []).join(', '), ...cfs.map((c) => (custom[c.key] === true ? 'oui' : custom[c.key] === false ? 'non' : custom[c.key] ?? ''))];
     }));
 });
 
@@ -210,6 +210,7 @@ const COLUMN_ALIASES: Record<string, string[]> = {
   address: ['adresse', 'address', 'rue'],
   postal_code: ['code_postal', 'cp', 'postal_code', 'zip'],
   city: ['localite', 'ville', 'city', 'commune'],
+  region: ['region'],
   country: ['pays', 'country'],
   birth_date: ['date_de_naissance', 'naissance', 'birth_date', 'date_naissance'],
   joined_at: ['date_d_adhesion', 'date_adhesion', 'adhesion', 'joined_at'],
@@ -311,7 +312,7 @@ r.post('/import', requirePerm('members:write'), upload.single('file'), csrfAfter
         const id = await createMember({
           type_id: type.id, nature: !ln && company ? 'morale' : 'physique', first_name: fn || null, last_name: ln || null, company: company || null,
           email: email || null, phone: v('phone') || null, mobile: v('mobile') || null, address: v('address') || null, postal_code: v('postal_code') || null,
-          city: v('city') || null, country: country in COUNTRIES ? country : 'BE', birth_date: birth, joined_at: joined ?? today(), status,
+          city: v('city') || null, region: v('region') || null, country: country in COUNTRIES ? country : 'BE', birth_date: birth, joined_at: joined ?? today(), status,
           newsletter_consent: /^(1|oui|yes|true|x)$/i.test(v('newsletter')) ? 1 : 0,
         }, 'import');
         if (end) await run('UPDATE members SET subscription_end = ? WHERE id = ?', end, id);
@@ -390,10 +391,10 @@ r.post('/:id/modifier', requirePerm('members:write'), async (req, res) => {
   const changed = Object.keys(data).filter((k) => (data as Record<string, unknown>)[k] !== undefined && (m as unknown as Record<string, unknown>)[k] !== (data as Record<string, unknown>)[k]);
   await run(
     `UPDATE members SET type_id = ?, nature = ?, civility = ?, first_name = ?, last_name = ?, company = ?, company_number = ?, email = ?, phone = ?, mobile = ?,
-      address = ?, postal_code = ?, city = ?, country = ?, birth_date = ?, national_id_enc = ?, iban_enc = ?, public_profile = ?, newsletter_consent = ?,
+      address = ?, postal_code = ?, city = ?, region = ?, country = ?, birth_date = ?, national_id_enc = ?, iban_enc = ?, public_profile = ?, newsletter_consent = ?,
       note_private = ?, note_public = ?, custom_json = ?, updated_at = ? WHERE id = ?`,
     merged.type_id, merged.nature, merged.civility, merged.first_name, merged.last_name, merged.company, merged.company_number, merged.email, merged.phone, merged.mobile,
-    merged.address, merged.postal_code, merged.city, merged.country, merged.birth_date, merged.national_id_enc, merged.iban_enc, merged.public_profile, merged.newsletter_consent,
+    merged.address, merged.postal_code, merged.city, merged.region, merged.country, merged.birth_date, merged.national_id_enc, merged.iban_enc, merged.public_profile, merged.newsletter_consent,
     merged.note_private, merged.note_public, merged.custom_json, sqlNow(), m.id,
   );
   if (merged.email !== m.email) await run("UPDATE users SET email = ? WHERE member_id = ? AND role = 'membre'", merged.email, m.id);
@@ -447,7 +448,7 @@ r.get('/:id', requirePerm('members:read'), async (req, res) => {
           ${m.nature === 'morale' ? html`${kv('Organisation', m.company)}${kv('N° BCE', m.company_number)}${kv('Contact', [m.civility, m.first_name, m.last_name].filter(Boolean).join(' '))}` : kv('Nom complet', [m.civility, m.first_name, m.last_name].filter(Boolean).join(' '))}
           ${kv('E-mail', m.email ? html`<a href="mailto:${m.email}">${m.email}</a>` : null)}
           ${kv('Téléphone', [m.phone, m.mobile].filter(Boolean).join(' · '))}
-          ${kv('Adresse', m.address ? html`${m.address}<br>${m.postal_code} ${m.city} ${m.country !== 'BE' ? `(${COUNTRIES[m.country] ?? m.country})` : ''}` : null)}
+          ${kv('Adresse', m.address ? html`${m.address}<br>${m.postal_code} ${m.city}${m.region ? ` · ${m.region}` : ''} ${m.country !== 'BE' ? `(${COUNTRIES[m.country] ?? m.country})` : ''}` : null)}
           ${kv('Naissance', m.birth_date ? `${fmtDate(m.birth_date)} (${age(m.birth_date)} ans)` : null)}
           ${kv('N° national', nid ? (reveal ? html`<code>${nid}</code>` : html`<code>${mask(nid, 2)}</code> ${can(req.user, 'members:sensitive') ? html`<a class="small" href="?reveler=1">${icon('eye')} afficher</a>` : ''}`) : null)}
           ${kv('IBAN', iban ? (reveal ? html`<code>${formatIban(iban)}</code>` : html`<code>${mask(formatIban(iban))}</code>`) : null)}

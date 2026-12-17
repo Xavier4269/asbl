@@ -115,14 +115,15 @@ test('coordonnées du portail → champs de la fiche adhérent', async () => {
   const { contactFromPortal } = await import('../src/lib/portal-sso.ts');
   assert.deepEqual(
     contactFromPortal('jean@exemple.be', { nom: 'J. Dupont', prenom: 'Jean', nom_famille: 'Dupont', telephone: '+32470123456', adresse_rue: ' Rue Haute 12 ', adresse_code_postal: '1000', adresse_ville: 'Bruxelles', adresse_pays: 'be' }),
-    { name: 'Jean Dupont', email: 'jean@exemple.be', phone: '', mobile: '+32470123456', address: 'Rue Haute 12', postal_code: '1000', city: 'Bruxelles', country: 'BE' },
+    { name: 'Jean Dupont', first_name: 'Jean', last_name: 'Dupont', email: 'jean@exemple.be', phone: '', mobile: '+32470123456', address: 'Rue Haute 12', postal_code: '1000', city: 'Bruxelles', country: 'BE' },
   );
   const fixe = contactFromPortal('a@b.fr', { nom: 'Anne Martin', telephone: '+3222345678', adresse_pays: 'JP' });
   assert.equal(fixe.name, 'Anne Martin'); // sans prénom ni nom séparés : nom complet du profil
+  assert.deepEqual([fixe.first_name, fixe.last_name], ['Anne', 'Martin']); // découpé pour le formulaire
   assert.equal(fixe.phone, '+3222345678');
   assert.equal(fixe.mobile, '');
   assert.equal(fixe.country, 'OTHER'); // pays absent de la liste Socius
-  assert.deepEqual(contactFromPortal('x@y.be', { telephone: 42, adresse_rue: null }), { name: '', email: 'x@y.be', phone: '', mobile: '', address: '', postal_code: '', city: '', country: '' });
+  assert.deepEqual(contactFromPortal('x@y.be', { telephone: 42, adresse_rue: null }), { name: '', first_name: '', last_name: '', email: 'x@y.be', phone: '', mobile: '', address: '', postal_code: '', city: '', country: '' });
 });
 
 test.after(async () => {

@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { config } from '../config.ts';
 import { clearCookie, parseCookies, setCookie } from './auth.ts';
-import { COUNTRIES } from './format.ts';
+import { COUNTRIES, splitFullName } from './format.ts';
 import { decrypt, encrypt } from './security.ts';
 
 /**
@@ -31,6 +31,8 @@ export interface PortalIdentity {
 export interface PortalContact {
   /** « Prénom Nom », comme le portail l'affiche. */
   name: string;
+  first_name: string;
+  last_name: string;
   email: string;
   phone: string;
   mobile: string;
@@ -96,8 +98,15 @@ export function contactFromPortal(email: string, c: PortalCoords): PortalContact
   const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
   const tel = s(c.telephone, 30).replace(/[^\d+]/g, '');
   const pays = s(c.adresse_pays, 2).toUpperCase();
+  const prenom = s(c.prenom, 60);
+  const famille = s(c.nom_famille, 60);
+  const complet = s(c.nom, 120);
+  // Prénom et nom de famille saisis à part sur le portail ; à défaut, découpés depuis le nom complet
+  const [first_name, last_name] = prenom || famille ? [prenom, famille] : splitFullName(complet);
   return {
-    name: ([s(c.prenom, 60), s(c.nom_famille, 60)].filter(Boolean).join(' ') || s(c.nom, 120)).slice(0, 120),
+    name: ([prenom, famille].filter(Boolean).join(' ') || complet).slice(0, 120),
+    first_name,
+    last_name,
     email,
     phone: MOBILE.test(tel) ? '' : tel,
     mobile: MOBILE.test(tel) ? tel : '',
@@ -139,7 +148,10 @@ export function readPortalPrefill(req: Request): PortalContact | null {
   if (!value) return null;
   try {
     const { exp, ...c } = JSON.parse(decrypt(value)) as PortalContact & { exp: number };
-    return exp > Date.now() && typeof c.email === 'string' ? c : null;
+    if (exp <= Date.now() || typeof c.email !== 'string') return null;
+    // Cookie posé avant le découpage prénom / nom : on le déduit du nom complet
+    if (typeof c.first_name !== 'string' && typeof c.last_name !== 'string') [c.first_name, c.last_name] = splitFullName(c.name);
+    return c;
   } catch {
     return null; // cookie altéré ou clé changée
   }

@@ -152,6 +152,10 @@ export function select(name: string, options: [string | number, string][], selec
   </select>`;
 }
 
+/** Région (facultative) : saisie libre, les trois régions belges sont proposées. */
+export const regionInput = (name: string, value: unknown): SafeHtml =>
+  html`${input(name, value, { autocomplete: 'address-level1', maxlength: 100, list: 'regions-be' })}<datalist id="regions-be"><option value="Bruxelles-Capitale"></option><option value="Wallonie"></option><option value="Flandre"></option></datalist>`;
+
 export const checkbox = (name: string, checked: unknown, label: unknown, hint?: unknown): SafeHtml =>
   html`<label class="check"><input type="checkbox" name="${name}" value="1" ${checked ? raw('checked') : ''}><span><span>${label}</span>${hint ? html`<small>${hint}</small>` : ''}</span></label>`;
 

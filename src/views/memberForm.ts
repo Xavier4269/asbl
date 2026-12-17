@@ -6,12 +6,12 @@ import type { PortalContact } from '../lib/portal-sso.ts';
 import { encrypt } from '../lib/security.ts';
 import type { Form } from '../lib/validate.ts';
 import type { CustomField, Member, MemberType } from '../services/members.ts';
-import { checkbox, field, input, prefillBox, select, textarea } from './ui.ts';
+import { checkbox, field, input, prefillBox, regionInput, select, textarea } from './ui.ts';
 
 export type Mode = 'admin' | 'public' | 'portal';
 
 export const CIVILITIES: [string, string][] = [['', '—'], ['M.', 'M.'], ['Mme', 'Mme'], ['Mx', 'Mx']];
-const countryOptions = Object.entries(COUNTRIES) as [string, string][];
+export const countryOptions = Object.entries(COUNTRIES) as [string, string][];
 
 /** Champs personnalisés (fiches personnalisables). */
 export function customInputs(fields: CustomField[], values: Record<string, unknown>, errors: Record<string, string>): SafeHtml {
@@ -59,6 +59,8 @@ export async function memberFields(opts: {
 }): Promise<SafeHtml> {
   const { mode, m, errors } = opts;
   const e = (k: string) => errors[k];
+  // Adhésion publique : adresse complète et un numéro de téléphone (fixe ou GSM) obligatoires
+  const pub = mode === 'public';
   const custom = JSON.parse(m.custom_json || '{}') as Record<string, unknown>;
   const tags = mode === 'admin' ? await all<{ id: number; label: string }>('SELECT id, label FROM tags ORDER BY label') : [];
 
@@ -88,18 +90,24 @@ export async function memberFields(opts: {
       ${mode === 'public' && opts.prefill ? prefillBox(
         'Vous êtes inscrit(e) sur le portail : vous pouvez reprendre les coordonnées que vous y avez saisies.',
         'Remplir avec mes coordonnées du portail',
-        { email: opts.prefill.email, phone: opts.prefill.phone, mobile: opts.prefill.mobile, address: opts.prefill.address, postal_code: opts.prefill.postal_code, city: opts.prefill.city, country: opts.prefill.country },
+        { first_name: opts.prefill.first_name, last_name: opts.prefill.last_name, email: opts.prefill.email, phone: opts.prefill.mobile || opts.prefill.phone, address: opts.prefill.address, postal_code: opts.prefill.postal_code, city: opts.prefill.city, country: opts.prefill.country },
       ) : ''}
-      <div class="grid-3">
+      ${pub ? html`<div class="grid-2">
+        ${field('E-mail', input('email', m.email, { type: 'email', required: true, autocomplete: 'email', maxlength: 254 }), { required: true, error: e('email') })}
+        ${field('Téléphone / GSM', input('phone', m.phone || m.mobile, { type: 'tel', required: true, autocomplete: 'tel', maxlength: 30 }), { required: true, error: e('phone') })}
+      </div>` : html`<div class="grid-3">
         ${field('E-mail', input('email', m.email, { type: 'email', required: mode !== 'admin', autocomplete: 'email', maxlength: 254 }), { required: mode !== 'admin', error: e('email') })}
         ${field('Téléphone', input('phone', m.phone, { type: 'tel', autocomplete: 'tel', maxlength: 30 }), { error: e('phone') })}
         ${field('GSM', input('mobile', m.mobile, { type: 'tel', maxlength: 30 }), { error: e('mobile') })}
+      </div>`}
+      ${field('Adresse', input('address', m.address, { required: pub, autocomplete: 'street-address' }), { required: pub, error: e('address') })}
+      <div class="grid-2">
+        ${field('Code postal', input('postal_code', m.postal_code, { required: pub, autocomplete: 'postal-code', maxlength: 12 }), { required: pub, error: e('postal_code') })}
+        ${field('Localité', input('city', m.city, { required: pub, autocomplete: 'address-level2', maxlength: 100 }), { required: pub, error: e('city') })}
       </div>
-      ${field('Adresse', input('address', m.address, { autocomplete: 'street-address' }), { error: e('address') })}
-      <div class="grid-3">
-        ${field('Code postal', input('postal_code', m.postal_code, { autocomplete: 'postal-code', maxlength: 12 }), { error: e('postal_code') })}
-        ${field('Localité', input('city', m.city, { autocomplete: 'address-level2', maxlength: 100 }), { error: e('city') })}
-        ${field('Pays', select('country', countryOptions, m.country ?? 'BE'))}
+      <div class="grid-2">
+        ${field('Région', regionInput('region', m.region), { error: e('region') })}
+        ${field('Pays', select('country', countryOptions, m.country ?? 'BE', { required: pub }), { required: pub, error: e('country') })}
       </div>
       ${mode !== 'public' ? field('IBAN (domiciliation / remboursements)', input('iban', m.iban ?? '', { placeholder: 'BE68 5390 0754 7034', maxlength: 40, autocomplete: 'off' }), { error: e('iban'), hint: 'Chiffré au repos.' }) : ''}
     </fieldset>
@@ -142,12 +150,16 @@ export function parseMember(f: Form, mode: Mode, types: MemberType[], fields: Cu
   if (cn && !isValidCompanyNumber(cn)) f.error('company_number', "Numéro d'entreprise invalide.");
   data.company_number = cn ? formatCompanyNumber(cn) : null;
   data.email = f.email('email', { required: mode !== 'admin' });
-  data.phone = f.text('phone', { max: 30 });
-  data.mobile = f.text('mobile', { max: 30 });
-  data.address = f.text('address', { max: 200 });
-  data.postal_code = f.text('postal_code', { max: 12 });
-  data.city = f.text('city', { max: 100 });
-  data.country = f.oneOf('country', Object.keys(COUNTRIES)) ?? 'BE';
+  const pub = mode === 'public';
+  data.phone = f.text('phone', { required: pub, max: 30 });
+  // Adhésion publique : un seul champ « Téléphone / GSM », enregistré dans phone
+  data.mobile = pub ? null : f.text('mobile', { max: 30 });
+  if (pub && data.phone && (/[^\d\s+().\/-]/.test(data.phone) || data.phone.replace(/\D/g, '').length < 8)) f.error('phone', 'Numéro de téléphone invalide.');
+  data.address = f.text('address', { required: pub, max: 200 });
+  data.postal_code = f.text('postal_code', { required: pub, max: 12 });
+  data.city = f.text('city', { required: pub, max: 100 });
+  data.region = f.text('region', { max: 100 });
+  data.country = f.oneOf('country', Object.keys(COUNTRIES), { required: pub }) ?? 'BE';
   data.birth_date = f.date('birth_date');
   if (data.birth_date && (data.birth_date > new Date().toISOString().slice(0, 10) || data.birth_date < '1900-01-01')) f.error('birth_date', 'Date de naissance invalide.');
   data.newsletter_consent = f.bool('newsletter_consent') ? 1 : 0;

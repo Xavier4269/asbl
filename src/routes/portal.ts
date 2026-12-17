@@ -157,9 +157,9 @@ r.post('/profil', async (req, res) => {
   const merged = { ...m, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)) } as Member;
   await run(
     `UPDATE members SET civility = ?, first_name = ?, last_name = ?, company = ?, company_number = ?, email = ?, phone = ?, mobile = ?, address = ?,
-      postal_code = ?, city = ?, country = ?, birth_date = ?, iban_enc = ?, newsletter_consent = ?, public_profile = ?, note_public = ?, custom_json = ?, updated_at = ? WHERE id = ?`,
+      postal_code = ?, city = ?, region = ?, country = ?, birth_date = ?, iban_enc = ?, newsletter_consent = ?, public_profile = ?, note_public = ?, custom_json = ?, updated_at = ? WHERE id = ?`,
     merged.civility, merged.first_name, merged.last_name, merged.company, merged.company_number, merged.email, merged.phone, merged.mobile, merged.address,
-    merged.postal_code, merged.city, merged.country, merged.birth_date, merged.iban_enc, merged.newsletter_consent, merged.public_profile, merged.note_public,
+    merged.postal_code, merged.city, merged.region, merged.country, merged.birth_date, merged.iban_enc, merged.newsletter_consent, merged.public_profile, merged.note_public,
     merged.custom_json, sqlNow(), m.id,
   );
   await audit(req, 'portal.profile_updated', 'member', m.id, { fields: changed.filter((k) => !k.endsWith('_enc')) });
