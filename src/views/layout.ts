@@ -1,9 +1,10 @@
 import type { Request, Response } from 'express';
-import { can, readFlash, ROLE_LABELS, type Perm } from '../lib/auth.ts';
+import { can, isStaff, readFlash, ROLE_LABELS, type Perm } from '../lib/auth.ts';
 import { html, raw, safeColor, type SafeHtml } from '../lib/html.ts';
 import { initials } from '../lib/format.ts';
 import { settings } from '../db/index.ts';
 import { csrf, icon } from './ui.ts';
+import { profileMenu, spaceBanner, type Space, type SpaceKey } from './spaces.ts';
 import { config } from '../config.ts';
 
 type NavItem = { label: string; href: string; icon: string; perm?: Perm; count?: 'drafts' | 'openPayments' };
@@ -60,7 +61,7 @@ function head(title: string, org: Record<string, string>): SafeHtml {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>${title} · ${org.org_name}</title>
-  <link rel="stylesheet" href="/static/app.css?v=4">
+  <link rel="stylesheet" href="/static/app.css?v=5">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <script src="/static/app.js?v=5" defer></script>
 </head>`;
@@ -80,10 +81,51 @@ function isActive(req: Request, href: string): boolean {
   return p === href || p.startsWith(`${href}/`);
 }
 
+// ---------------------------------------------------------------------------
+// Sélecteur d'espace (menu du profil)
+// ---------------------------------------------------------------------------
+const ADMIN_PATHS = ['/parametres', '/utilisateurs', '/audit', '/emailings/journal'];
+
+/** Espaces de la personne connectée : espace membre, gestion, administration. */
+export function userSpaces(req: Request): Space[] {
+  const user = req.user!;
+  const spaces: Space[] = [];
+  if (req.ownMemberId) spaces.push({ key: 'perso', label: 'Mon espace membre', hint: 'Ma cotisation, mon profil, ma carte', href: '/espace', icon: 'user' });
+  if (isStaff(user)) spaces.push({ key: 'gestion', label: 'Espace gestion', hint: 'Adhérents, finances, activités', href: '/', icon: 'layers' });
+  if (can(user, 'settings') || can(user, 'users')) {
+    spaces.push({ key: 'admin', label: 'Administration', hint: 'Paramètres, utilisateurs, journaux', href: can(user, 'settings') ? '/parametres' : '/utilisateurs', icon: 'shield' });
+  }
+  return spaces;
+}
+
+/** Espace habituel : celui où la personne arrive en se connectant. */
+export const homeSpace = (req: Request): SpaceKey => (isStaff(req.user) ? 'gestion' : 'perso');
+
+function staffSpace(req: Request): SpaceKey {
+  const p = req.originalUrl.split('?')[0].replace(/\/+$/, '') || '/';
+  return ADMIN_PATHS.some((a) => p === a || p.startsWith(`${a}/`)) ? 'admin' : 'gestion';
+}
+
+/** Menu du profil avec le sélecteur d'espace (comptes qui ont au moins deux espaces). */
+export function spaceMenu(req: Request, spaces: Space[], current: SpaceKey, placement: 'up' | 'down'): SafeHtml {
+  const user = req.user!;
+  return profileMenu(req, {
+    name: user.name,
+    role: ROLE_LABELS[user.role],
+    avatar: html`<span class="avatar">${initials(user.name)}</span>`,
+    spaces,
+    current,
+    links: [{ label: 'Mon compte et sécurité', href: '/compte/securite', icon: 'lock' }],
+    placement,
+  });
+}
+
 /** Page de l'espace de gestion (barre latérale). */
 export function appPage(req: Request, res: Response, title: string, body: unknown): string {
   const org = settings();
   const user = req.user!;
+  const spaces = userSpaces(req);
+  const space = staffSpace(req);
   const nav = NAV.map((g) => {
     const items = g.items.filter((i) => !i.perm || can(user, i.perm));
     if (!items.length) return '';
@@ -104,14 +146,15 @@ ${head(title, org)}
     </a>
     <nav class="nav">${nav}</nav>
     <div class="sidebar-foot">
-      <a class="me" href="/compte/securite">
+      ${spaces.length > 1 ? spaceMenu(req, spaces, space, 'up') : html`<a class="me" href="/compte/securite">
         <span class="avatar">${initials(user.name)}</span>
         <span class="me-text"><strong>${user.name}</strong><small>${ROLE_LABELS[user.role]}</small></span>
-      </a>
+      </a>`}
       <form method="post" action="/deconnexion">${csrf(req)}<button class="icon-btn" title="Se déconnecter" aria-label="Se déconnecter">${icon('logout')}</button></form>
     </div>
   </aside>
   <div class="main">
+    ${spaceBanner(req, spaces, space, homeSpace(req))}
     <header class="topbar">
       <button class="icon-btn mobile-only" type="button" data-toggle-sidebar aria-label="Menu">${icon('menu')}</button>
       ${can(user, 'members:read')

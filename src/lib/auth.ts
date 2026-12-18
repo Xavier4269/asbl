@@ -40,6 +40,8 @@ declare global {
       csrfToken: string;
       clientIp: string;
       navCounts?: { drafts: number; openPayments: number };
+      /** Fiche adhérent de la personne connectée (ouvre l'espace membre), voir ownMemberId. */
+      ownMemberId?: number | null;
     }
   }
 }
@@ -100,6 +102,23 @@ export async function rememberPortalSuperAdmin(email: string, isSuper: boolean):
   await setSetting(SUPER_ADMINS_KEY, JSON.stringify(isSuper ? [...list, e].sort() : list.filter((x) => x !== e)));
 }
 export const isStaff = (user: User | undefined): boolean => !!user && user.role !== 'membre';
+
+/**
+ * Fiche adhérent de la personne connectée. Un membre a la sienne. Un gestionnaire qui est aussi adhérent
+ * retrouve la fiche qui porte son e-mail, si aucun autre compte n'y est lié : il peut alors ouvrir l'espace membre.
+ */
+export async function ownMemberId(user: User): Promise<number | null> {
+  if (user.member_id) return user.member_id;
+  if (!isStaff(user)) return null;
+  const m = await get<{ id: number }>(
+    `SELECT m.id FROM members m
+     WHERE m.email = ? AND m.status IN ('draft','active') AND m.anonymized_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM users u WHERE u.member_id = m.id AND u.id <> ?)
+     ORDER BY m.status = 'active' DESC, m.id LIMIT 1`,
+    user.email.toLowerCase(), user.id,
+  );
+  return m?.id ?? null;
+}
 
 // ---------------------------------------------------------------------------
 // Cookies
@@ -286,14 +305,20 @@ export async function requireStaff(req: Request, res: Response, next: NextFuncti
     const c = await get<{ drafts: number; open: number }>(
       "SELECT (SELECT COUNT(*) FROM members WHERE status = 'draft') AS drafts, (SELECT COUNT(*) FROM payment_requests WHERE status = 'open') AS open");
     req.navCounts = { drafts: c?.drafts ?? 0, openPayments: c?.open ?? 0 };
+    req.ownMemberId = await ownMemberId(req.user); // sélecteur d'espace : « Mon espace membre »
   }
   next();
 }
 
-export function requireMember(req: Request, res: Response, next: NextFunction): void {
+/** Espace membre : les membres, et les gestionnaires qui sont aussi adhérents (sélecteur d'espace). */
+export async function requireMember(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!req.user) return void res.redirect(`/connexion?next=${encodeURIComponent(req.originalUrl)}`);
   if (req.mfaPending) return void res.redirect('/connexion/2fa');
-  if (req.user.role !== 'membre' || !req.user.member_id) return void res.redirect('/');
+  const memberId = await ownMemberId(req.user);
+  if (!memberId) return void res.redirect('/');
+  // Gestionnaire adhérent : sa fiche, pour cette requête seulement (rien n'est enregistré sur son compte)
+  req.user.member_id = memberId;
+  req.ownMemberId = memberId;
   next();
 }
 

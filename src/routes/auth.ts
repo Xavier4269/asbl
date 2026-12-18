@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import QRCode from 'qrcode';
 import { all, get, run, setting } from '../db/index.ts';
 import {
-  audit, completeMfa, createSession, destroySession, flash, isStaff, rateLimited, requireLogin, resetRate, revokeUserSessions, type User,
+  audit, completeMfa, createSession, destroySession, flash, isStaff, ownMemberId, rateLimited, requireLogin, resetRate, revokeUserSessions, type User,
 } from '../lib/auth.ts';
 import { fmtDateTime, sqlNow } from '../lib/format.ts';
 import { html, raw } from '../lib/html.ts';
@@ -294,6 +294,7 @@ async function securityPage(req: Request, res: Response): Promise<string> {
         <td class="right">${s.id === req.sessionId ? html`<span class="badge badge-blue">Cette session</span>` : ''}</td></tr>`)}
       </tbody></table>`, { flush: true, actions: sessions.length > 1 ? postBtn(req, '/compte/sessions/revoquer', 'Déconnecter les autres sessions', { tone: 'secondary' }) : '' })}
   `;
+  req.ownMemberId ??= await ownMemberId(user); // sélecteur d'espace
   return isStaff(user) ? appPage(req, res, 'Sécurité', body) : portalPage(req, res, 'Sécurité', body);
 }
 
