@@ -1,12 +1,13 @@
 import { Router, type Request, type Response } from 'express';
 import { config } from '../config.ts';
-import { all, get, run, settings } from '../db/index.ts';
-import { audit, flash, rateLimited, readFlash, requireMember } from '../lib/auth.ts';
+import { all, get, run, scalar, settings } from '../db/index.ts';
+import { audit, destroySession, flash, rateLimited, readFlash, requireMember } from '../lib/auth.ts';
 import { formatIban } from '../lib/belgium.ts';
 import { eur, fmtDate, fmtLocalDateTime, initials, sqlNow, today } from '../lib/format.ts';
 import { html, safeColor } from '../lib/html.ts';
 import { queueEmail } from '../lib/mailer.ts';
 import { decrypt, mask } from '../lib/security.ts';
+import { deleteFiles } from '../lib/storage.ts';
 import { Form } from '../lib/validate.ts';
 import { customFields, getMember, getType, memberName, subscriptionState, type Member } from '../services/members.ts';
 import { renewalRequest } from '../services/payments.ts';
@@ -142,10 +143,10 @@ async function profilePage(req: Request, res: Response, m: Member, errors: Recor
       <div><button class="btn btn-primary" type="submit">Enregistrer</button></div>
     </form>
     ${card('Mes données (RGPD)', html`
-      <p>Vous pouvez télécharger l'ensemble des données que nous détenons à votre sujet, ou demander leur suppression.</p>
+      <p>Vous pouvez télécharger l'ensemble des données que nous détenons à votre sujet, ou les supprimer.</p>
       <div class="actions-row">
         ${btn('Télécharger mes données (JSON)', '/espace/donnees.json', { icon: 'download' })}
-        ${m.deletion_requested_at ? badge(`Suppression demandée le ${fmtDate(m.deletion_requested_at)}`, 'amber') : postBtn(req, '/espace/suppression', 'Demander la suppression de mes données', { tone: 'danger', confirm: "Confirmer la demande de suppression ? L'association traitera votre demande ; les pièces comptables légales sont conservées." })}
+        ${m.deletion_requested_at ? badge(`Suppression demandée le ${fmtDate(m.deletion_requested_at)}`, 'amber') : postBtn(req, '/espace/suppression', 'Supprimer mes données personnelles', { tone: 'danger', confirm: "Supprimer définitivement vos données personnelles et fermer votre espace membre ? Vos cotisations, dons et factures restent conservés le temps exigé par la loi, avec seulement votre nom et votre adresse. Action irréversible." })}
       </div>`)}
   `);
 }
@@ -178,14 +179,21 @@ r.get('/donnees.json', async (req, res) => {
   res.json(await memberExport(m.id));
 });
 
+// Effacement des données personnelles, immédiat : compte fermé et anonymisé ; la fiche garde
+// seulement le minimum légal (nom, adresse) tant que cotisations, dons ou factures doivent être
+// conservés, puis est anonymisée automatiquement (voir supabase/migrations/0005_anonymisation_rgpd.sql).
+// L'association est prévenue par e-mail par la fonction SQL.
 r.post('/suppression', async (req, res) => {
   const m = await me(req);
-  await run('UPDATE members SET deletion_requested_at = ? WHERE id = ?', sqlNow(), m.id);
   await audit(req, 'gdpr.deletion_requested', 'member', m.id);
-  const to = settings().org_email;
-  if (to) await queueEmail({ to, subject: `Demande de suppression de données : ${m.ref}`, text: `${memberName(m)} (${m.ref}) demande la suppression de ses données personnelles.\n${config.baseUrl}/adherents/${m.id}`, kind: 'notification' });
-  flash(res, 'success', "Votre demande a été transmise à l'association. Elle sera traitée dans un délai d'un mois.");
-  res.redirect('/espace/profil');
+  const result = await scalar<{ fiche?: string; jusqu_au?: string; fichiers?: string[] } | null>(
+    'SELECT anonymiser_compte(?, ?)', req.user!.id, 'espace');
+  await deleteFiles(result?.fichiers ?? []).catch((e) => console.error('Suppression des documents', e));
+  await destroySession(req, res);
+  flash(res, 'success', result?.fiche === 'minimum_legal' && result.jusqu_au
+    ? `Vos données personnelles ont été effacées et votre espace membre est fermé. Seuls votre nom et votre adresse restent liés à vos cotisations, dons et factures, comme la loi l'exige, jusqu'au ${fmtDate(result.jusqu_au)} ; ils seront ensuite effacés automatiquement.`
+    : 'Vos données personnelles ont été effacées et votre espace membre est fermé.');
+  res.redirect('/connexion');
 });
 
 // ---------------------------------------------------------------------------
