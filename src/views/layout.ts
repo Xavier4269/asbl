@@ -6,6 +6,7 @@ import { settings } from '../db/index.ts';
 import { csrf, icon } from './ui.ts';
 import { profileMenu, spaceBanner, type Space, type SpaceKey } from './spaces.ts';
 import { config } from '../config.ts';
+import { botidScriptTag } from '../lib/botid.ts';
 
 type NavItem = { label: string; href: string; icon: string; perm?: Perm; count?: 'drafts' | 'openPayments' };
 
@@ -64,6 +65,7 @@ function head(title: string, org: Record<string, string>): SafeHtml {
   <link rel="stylesheet" href="/static/app.css?v=5">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <script src="/static/app.js?v=5" defer></script>
+  ${raw(botidScriptTag())}
 </head>`;
 }
 
