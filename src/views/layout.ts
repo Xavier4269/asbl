@@ -103,9 +103,9 @@ function head(title: string, org: Record<string, string>, req?: Request): SafeHt
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>${title} · ${org.org_name}</title>
-  <link rel="stylesheet" href="/static/app.css?v=6">
+  <link rel="stylesheet" href="/static/app.css?v=7">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <script src="/static/app.js?v=6" defer></script>
+  <script src="/static/app.js?v=7" defer></script>
   ${req ? portalMeta(req) : ''}
   ${raw(botidScriptTag())}
 </head>`;
