@@ -473,3 +473,6 @@ details.space-menu[open] > summary.me { background: #f0f2f5; }
 body.app.embed { display: block; }
 body.embed > .sidebar, body.embed > .public-head,
 body.embed .topbar [data-toggle-sidebar], body.embed .topbar [title="Retour au portail"] { display: none; }
+
+/* Le mot « UN », toujours en gras (voir app.js) */
+b.un.un.un { display: inline; margin: 0; font: inherit; font-weight: 800; letter-spacing: inherit; color: inherit; }
