@@ -157,3 +157,20 @@
   nav.addEventListener('click', save);
   window.addEventListener('pagehide', save);
 })();
+
+// Affichage dans le portail : le menu de l'application est envoyé au portail, qui l'affiche à gauche.
+(function () {
+  'use strict';
+  if (window.parent === window) return;
+  var meta = document.querySelector('meta[name="portail"]');
+  if (meta) {
+    var page = JSON.parse(meta.content);
+    window.parent.postMessage({ type: 'portail:menu', menu: page.menu, login: page.login }, meta.getAttribute('data-origine'));
+  }
+  // Un nouvel onglet n'aurait pas la session ouverte dans le portail : les pages privées s'ouvrent dans le cadre.
+  var PUBLIC = /^\/(adhesion|agenda|soutenir|annuaire|confidentialite|payer|paiement)(\/|$)/;
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[target="_blank"]');
+    if (a && a.origin === window.location.origin && !PUBLIC.test(a.pathname)) a.removeAttribute('target');
+  }, true);
+})();
