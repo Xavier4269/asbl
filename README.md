@@ -36,6 +36,10 @@ Socius peut accepter la connexion du portail commun (Supabase Auth) : un seul id
 
    Un compte Socius déjà existant (même e-mail) garde son rôle Socius. Sans rôle sur `association` dans le portail, l'accès est refusé. La double authentification Socius reste appliquée.
 
+### Menu affiché dans le portail
+
+Le portail (`PORTAL_URL`, et lui seul) peut afficher Socius dans un cadre. Chaque page lui envoie alors son menu, filtré selon les droits, et masque sa propre barre latérale. Pour ajouter une entrée, modifiez `NAV` dans `src/views/layout.ts` : le portail suit automatiquement. La session du cadre utilise un cookie à part, limité au portail (`Partitioned`).
+
 ## Développement local
 
 Prérequis : **Node.js 24 ou plus récent**. Une base Postgres locale est fournie (PGlite, rien à installer) ; vous pouvez aussi pointer `DATABASE_URL` vers un projet Supabase de test.

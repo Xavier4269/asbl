@@ -1,11 +1,12 @@
 import type { Request, Response } from 'express';
-import { can, isStaff, readFlash, ROLE_LABELS, type Perm } from '../lib/auth.ts';
+import { can, isEmbedded, isStaff, readFlash, ROLE_LABELS, type Perm } from '../lib/auth.ts';
 import { html, raw, safeColor, type SafeHtml } from '../lib/html.ts';
 import { initials } from '../lib/format.ts';
 import { settings } from '../db/index.ts';
 import { csrf, icon } from './ui.ts';
 import { profileMenu, spaceBanner, type Space, type SpaceKey } from './spaces.ts';
 import { config } from '../config.ts';
+import { botidScriptTag } from '../lib/botid.ts';
 
 type NavItem = { label: string; href: string; icon: string; perm?: Perm; count?: 'drafts' | 'openPayments' };
 
@@ -55,15 +56,58 @@ const NAV: { title: string; items: NavItem[] }[] = [
   },
 ];
 
-function head(title: string, org: Record<string, string>): SafeHtml {
+// ---------------------------------------------------------------------------
+// Affichage dans le portail : son menu de gauche reprend celui de l'application
+// ---------------------------------------------------------------------------
+type PortalMenu = { title: string; items: { label: string; href: string; active: boolean; count: number }[] }[];
+
+/** Menu transmis au portail : les mêmes entrées que la barre latérale, selon les droits de la personne. */
+export function portalMenu(req: Request): PortalMenu {
+  const user = req.user;
+  if (!user || req.mfaPending) return [];
+  const p = req.originalUrl.split('?')[0].replace(/\/+$/, '');
+  const item = (label: string, href: string, active = isActive(req, href), count = 0) => ({ label, href, active, count });
+  const groups: PortalMenu = !isStaff(user) ? [] : NAV.map((g) => ({
+    title: g.title,
+    items: g.items.filter((i) => !i.perm || can(user, i.perm))
+      .map((i) => item(i.label, i.href, isActive(req, i.href), i.count ? (req.navCounts?.[i.count] ?? 0) : 0)),
+  }));
+  groups.push({
+    title: 'Mon espace',
+    items: [
+      ...(req.ownMemberId || !isStaff(user) ? [
+        item('Mon espace membre', '/espace', p === '/espace'),
+        item('Mon profil', '/espace/profil'),
+        item('Mes cotisations', '/espace/cotisations'),
+        item('Mes événements', '/espace/evenements'),
+      ] : []),
+      item('Mon compte et sécurité', '/compte/securite'),
+    ],
+  });
+  return groups.filter((g) => g.items.length);
+}
+
+/** Informations lues par /static/app.js, qui les envoie au portail (et à lui seul). */
+export function portalMeta(req: Request): SafeHtml {
+  if (!isEmbedded(req)) return html``;
+  const page = { menu: portalMenu(req), login: !req.user && req.path === '/connexion' };
+  return html`<meta name="portail" content="${JSON.stringify(page)}" data-origine="${new URL(config.portal.url).origin}">`;
+}
+
+/** Classe qui masque les menus de l'application quand le portail les affiche. */
+export const embedClass = (req: Request): string => (isEmbedded(req) ? ' embed' : '');
+
+function head(title: string, org: Record<string, string>, req?: Request): SafeHtml {
   return html`<head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>${title} · ${org.org_name}</title>
-  <link rel="stylesheet" href="/static/app.css?v=5">
+  <link rel="stylesheet" href="/static/app.css?v=7">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <script src="/static/app.js?v=5" defer></script>
+  <script src="/static/app.js?v=7" defer></script>
+  ${req ? portalMeta(req) : ''}
+  ${raw(botidScriptTag())}
 </head>`;
 }
 
@@ -137,8 +181,8 @@ export function appPage(req: Request, res: Response, title: string, body: unknow
   });
 
   return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(org.org_color, '#4f46e5')}">
-${head(title, org)}
-<body class="app">
+${head(title, org, req)}
+<body class="app${embedClass(req)}">
   <aside class="sidebar" id="sidebar">
     <a class="brand" href="/">
       <span class="brand-logo">${initials(org.org_name) || 'A'}</span>
@@ -179,7 +223,7 @@ ${head(title, org)}
 export function publicPage(req: Request, res: Response, title: string, body: unknown, opts: { wide?: boolean } = {}): string {
   const org = settings();
   return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(org.org_color, '#4f46e5')}">
-${head(title, org)}
+${head(title, org, req)}
 <body class="public">
   <header class="public-head">
     <a class="brand" href="/adhesion"><span class="brand-logo">${initials(org.org_name) || 'A'}</span><span class="brand-text"><strong>${org.org_name}</strong><small>${org.org_legal_form}</small></span></a>
@@ -207,7 +251,7 @@ ${head(title, org)}
 export function authPage(req: Request, res: Response, title: string, body: unknown): string {
   const org = settings();
   return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(org.org_color, '#4f46e5')}">
-${head(title, org)}
+${head(title, org, req)}
 <body class="auth">
   <main class="auth-box">
     <div class="auth-brand"><span class="brand-logo lg">${initials(org.org_name) || 'A'}</span><strong>${org.org_name}</strong></div>

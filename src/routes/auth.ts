@@ -15,6 +15,7 @@ import { config } from '../config.ts';
 import { appPage, authPage } from '../views/layout.ts';
 import { card, csrf, field, input, pageHeader, postBtn } from '../views/ui.ts';
 import { portalPage } from './portal.ts';
+import { requireHuman } from '../lib/botid.ts';
 
 const r = Router();
 
@@ -46,7 +47,7 @@ function loginForm(req: Request, res: Response, error?: string, email = ''): str
       <button class="btn btn-primary btn-block" type="submit">Se connecter</button>
     </form>
     <p class="auth-links"><a href="/mot-de-passe-oublie">Mot de passe oublié ?</a> · <a href="/espace/acces">Première connexion membre</a></p>
-    ${config.portal.url ? html`<a class="btn btn-secondary btn-block" href="${config.portal.url}">Se connecter avec le portail</a>` : ''}
+    ${config.portal.url ? html`<a class="btn btn-secondary btn-block" href="${config.portal.url}" target="_top">Se connecter avec le portail</a>` : ''}
   `);
 }
 
@@ -55,7 +56,7 @@ r.get('/connexion', (req, res) => {
   res.send(loginForm(req, res));
 });
 
-r.post('/connexion', async (req, res) => {
+r.post('/connexion', requireHuman, async (req, res) => {
   const f = new Form(req.body);
   const email = (f.text('email', { max: 254 }) || '').toLowerCase();
   const password = f.raw('password').slice(0, 200);
@@ -176,7 +177,7 @@ r.get('/mot-de-passe-oublie', (req, res) => {
   `));
 });
 
-r.post('/mot-de-passe-oublie', async (req, res) => {
+r.post('/mot-de-passe-oublie', requireHuman, async (req, res) => {
   const f = new Form(req.body);
   const email = f.email('email');
   if (email && !await rateLimited(`reset-ip:${req.clientIp}`, 5, 3600_000) && !await rateLimited(`reset-email:${email}`, 3, 3600_000)) {

@@ -7,6 +7,8 @@ import { csrfMiddleware, requireStaff, sessionMiddleware } from './lib/auth.ts';
 import { sqlNow } from './lib/format.ts';
 import { html } from './lib/html.ts';
 import { processOutbox } from './lib/mailer.ts';
+import { portalDeletionSignal, syncPortalDeletions } from './lib/portal-deletions.ts';
+import { deleteFiles } from './lib/storage.ts';
 import { safeEqual } from './lib/security.ts';
 import { appPage, publicPage } from './views/layout.ts';
 import { empty } from './views/ui.ts';
@@ -55,14 +57,15 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       "connect-src 'self'",
       // Le portail est autorisé : « Se déconnecter » redirige vers lui (déconnexion unique)
       `form-action 'self' https://checkout.stripe.com${config.portal.url ? ' ' + new URL(config.portal.url).origin : ''}`,
-      "frame-ancestors 'none'",
+      // Seul le portail peut afficher l'application dans un cadre (menu commun)
+      `frame-ancestors ${config.portal.url ? new URL(config.portal.url).origin : "'none'"}`,
       "base-uri 'none'",
       "object-src 'none'",
       ...(config.secureCookies ? ['upgrade-insecure-requests'] : []),
     ].join('; '),
   );
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
+  if (!config.portal.url) res.setHeader('X-Frame-Options', 'DENY'); // sinon frame-ancestors (ci-dessus) limite au portail
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
@@ -91,10 +94,22 @@ app.get('/taches/quotidiennes', async (req, res) => {
   if (!config.cronSecret || !safeEqual(auth, `Bearer ${config.cronSecret}`)) return void res.status(401).json({ error: 'non autorisé' });
   await loadSettings();
   await housekeeping();
+  // Comptes supprimés sur le portail : copie locale effacée (rattrapage quotidien)
+  const portail = await syncPortalDeletions().catch((e: Error) => ({ error: e.message }));
+  // Effacement demandé : fiches dont la conservation légale est échue anonymisées, documents supprimés
+  const rgpd = await scalar<{ anonymisees: number; fichiers: string[] }>('SELECT rgpd_anonymiser_echus()')
+    .then(async (r) => {
+      await deleteFiles(r?.fichiers ?? []).catch((e) => console.error('[rgpd] Suppression des documents', e));
+      return { anonymisees: r?.anonymisees ?? 0 };
+    })
+    .catch((e: Error) => ({ error: e.message }));
   const reminders = await runReminders();
   await processOutbox();
-  res.json({ ok: true, reminders });
+  res.json({ ok: true, reminders, portail, rgpd });
 });
+
+// Le portail signale la suppression d'un compte : effacement immédiat (sans session ni jeton CSRF)
+app.post('/sso/suppression-portail', portalDeletionSignal);
 
 // Webhook Stripe : corps brut nécessaire pour vérifier la signature (avant tout autre parseur)
 app.use('/webhooks', express.raw({ type: 'application/json', limit: '512kb' }), async (_req, _res, next) => {

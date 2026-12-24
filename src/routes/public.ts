@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import QRCode from 'qrcode';
 import { config, stripeEnabled } from '../config.ts';
 import { all, get, nextRef, run, scalar, setting, settings } from '../db/index.ts';
-import { audit, flash, rateLimited } from '../lib/auth.ts';
+import { audit, flash, isEmbedded, rateLimited } from '../lib/auth.ts';
 import { epcPayload, formatCompanyNumber, formatIban, isValidCompanyNumber } from '../lib/belgium.ts';
 import { COUNTRIES, eur, fmtDate, fmtLocalDateTime, moneyInput, splitFullName, sqlNow, today } from '../lib/format.ts';
 import { html, nl2br, raw, safeColor, type SafeHtml } from '../lib/html.ts';
@@ -44,7 +44,10 @@ async function signupPage(req: Request, res: Response, m: Partial<Member> = {}, 
   if (prefill) res.setHeader('Cache-Control', 'private, no-store');
   const body = html`
     <div class="hero">
-      <h1>Devenir membre de ${s.org_name}</h1>
+      <div class="hero-title">
+        <h1>Devenir membre de ${s.org_name}</h1>
+        <a class="btn btn-secondary" href="/soutenir">${icon('heart')}ou faire un don</a>
+      </div>
       <p>${s.signup_intro}</p>
     </div>
     <div class="type-cards">${types.map((t) => html`<div class="type-card">
@@ -443,6 +446,12 @@ r.post('/payer/:token/carte', async (req, res) => {
   if (await rateLimited(`checkout:${req.clientIp}`, 20, 3600_000)) return void res.status(429).send('Trop de tentatives.');
   const session = await createCheckout({ token: pr.token, amountCents: pr.amount_cents, description: pr.description, email: pr.email });
   await run('UPDATE payment_requests SET stripe_session_id = ? WHERE id = ?', session.id, pr.id);
+  // Stripe refuse de s'afficher dans un cadre : depuis le portail, le paiement s'ouvre dans un nouvel onglet
+  if (isEmbedded(req)) {
+    return void res.send(publicPage(req, res, 'Paiement', html`<div class="card card-body center-box"><h1>Paiement sécurisé</h1>
+      <p>Le paiement par carte s'ouvre dans un nouvel onglet.</p>
+      <a class="btn btn-primary" href="${session.url}" target="_blank" rel="noopener">Continuer vers le paiement</a></div>`));
+  }
   res.redirect(303, session.url);
 });
 

@@ -625,7 +625,12 @@ r.post('/:id/anonymiser', requirePerm('members:sensitive'), async (req, res) => 
 
 r.post('/:id/supprimer', requirePerm('members:sensitive'), async (req, res) => {
   const m = await loadMember(req);
-  const hasMoney = await get('SELECT 1 FROM subscriptions WHERE member_id = ? UNION SELECT 1 FROM payments WHERE member_id = ?', m.id, m.id);
+  // Cotisations, paiements, dons et factures sont protégés par la base (ON DELETE RESTRICT) :
+  // une fiche qui en a ne peut pas être supprimée, seulement anonymisée
+  const hasMoney = await get(
+    `SELECT 1 FROM subscriptions WHERE member_id = ? UNION SELECT 1 FROM payments WHERE member_id = ?
+     UNION SELECT 1 FROM donations WHERE member_id = ? UNION SELECT 1 FROM invoices WHERE member_id = ?`,
+    m.id, m.id, m.id, m.id);
   if (req.user!.role !== 'admin' || m.status !== 'draft' || hasMoney) {
     flash(res, 'error', 'Seules les demandes non validées et sans paiement peuvent être supprimées.');
     return void res.redirect(`/adherents/${m.id}`);
