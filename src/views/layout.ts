@@ -8,6 +8,13 @@ import { profileMenu, spaceBanner, type Space, type SpaceKey } from './spaces.ts
 import { config } from '../config.ts';
 import { botidScriptTag } from '../lib/botid.ts';
 
+/** Couleur principale : celle choisie par l'organisation, sinon le bleu encre du portail (style « banque privée »).
+ *  L'ancien indigo par défaut (#4f46e5) compte comme « pas de couleur choisie ». */
+const accentColor = (value: string | null | undefined): string => {
+  const c = safeColor(value, '#283857');
+  return c.toLowerCase() === '#4f46e5' ? '#283857' : c;
+};
+
 type NavItem = { label: string; href: string; icon: string; perm?: Perm; count?: 'drafts' | 'openPayments' };
 
 const NAV: { title: string; items: NavItem[] }[] = [
@@ -103,7 +110,7 @@ function head(title: string, org: Record<string, string>, req?: Request): SafeHt
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>${title} · ${org.org_name}</title>
-  <link rel="stylesheet" href="/static/app.css?v=7">
+  <link rel="stylesheet" href="/static/app.css?v=8">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <script src="/static/app.js?v=7" defer></script>
   ${req ? portalMeta(req) : ''}
@@ -180,7 +187,7 @@ export function appPage(req: Request, res: Response, title: string, body: unknow
       })}</div>`;
   });
 
-  return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(org.org_color, '#4f46e5')}">
+  return '<!doctype html>' + html`<html lang="fr" style="--accent:${accentColor(org.org_color)}">
 ${head(title, org, req)}
 <body class="app${embedClass(req)}">
   <aside class="sidebar" id="sidebar">
@@ -222,7 +229,7 @@ ${head(title, org, req)}
 /** Pages publiques (formulaire d'adhésion, annuaire, événements, paiement). */
 export function publicPage(req: Request, res: Response, title: string, body: unknown, opts: { wide?: boolean } = {}): string {
   const org = settings();
-  return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(org.org_color, '#4f46e5')}">
+  return '<!doctype html>' + html`<html lang="fr" style="--accent:${accentColor(org.org_color)}">
 ${head(title, org, req)}
 <body class="public">
   <header class="public-head">
@@ -250,7 +257,7 @@ ${head(title, org, req)}
 /** Pages d'authentification (carte centrée). */
 export function authPage(req: Request, res: Response, title: string, body: unknown): string {
   const org = settings();
-  return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(org.org_color, '#4f46e5')}">
+  return '<!doctype html>' + html`<html lang="fr" style="--accent:${accentColor(org.org_color)}">
 ${head(title, org, req)}
 <body class="auth">
   <main class="auth-box">
@@ -266,7 +273,7 @@ ${head(title, org, req)}
 /** Documents imprimables (carte de membre, reçus, registre, étiquettes). */
 export function printPage(title: string, body: unknown, opts: { landscape?: boolean } = {}): string {
   const org = settings();
-  return '<!doctype html>' + html`<html lang="fr" style="--accent:${safeColor(org.org_color, '#4f46e5')}">
+  return '<!doctype html>' + html`<html lang="fr" style="--accent:${accentColor(org.org_color)}">
 ${head(title, org)}
 <body class="print ${opts.landscape ? 'landscape' : ''}">
   <div class="print-bar no-print">
